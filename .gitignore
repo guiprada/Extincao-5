@@ -15,3 +15,4 @@ runs/*/
 # ---- tooling ----
 data_analysis/__pycache__/
 .vscode/
+lua/

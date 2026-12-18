@@ -8,8 +8,17 @@ local AutoPlayer = require "entities.AutoPlayer"
 local AutoPlayer_NEAT = require "entities.AutoPlayer_NEAT"
 local Population = require "entities.Population"
 local Ghost = require "entities.Ghost"
+local Ghost_Genetic = require "entities.Ghost_Genetic"
+
+local ghost_classes = {
+	Ghost         = Ghost,
+	Ghost_Genetic = Ghost_Genetic,
+	-- Ghost_NE   = require "entities.Ghost_NE",   -- future
+	-- Ghost_NEAT = require "entities.Ghost_NEAT",  -- future
+}
 local Pill = require "entities.Pill"
 local ANN = require "qpd.ann"
+local pop_io = require "qpd.population_io"
 
 --------------------------------------------------------------------------------
 local color_array = {}
@@ -31,6 +40,18 @@ color_array[15] = qpd.color.orange
 color_array[16] = qpd.color.lime
 
 local TILESIZE_SPEED_FACTOR = 34
+
+-- Compute the physics-safe max dt given the current tilesize and speed factors.
+-- Hard collision-detection limit is strictly less than tilesize/2: two actors
+-- approaching each other must not pass through in one step, so combined motion
+-- must be strictly < tilesize, i.e. each moves strictly < tilesize/2.
+-- We use 4/9 (~0.444) as a safety margin below that hard limit.
+-- Multiplying by (1-1e-9) makes max_dt strictly conservative: IEEE 754 rounding
+-- can make speed*(tilesize*4/9/speed) land just above tilesize*4/9 otherwise.
+local function compute_max_dt(tilesize, autoplayer_speed, ghost_speed)
+	local max_speed = qpd.value.max(autoplayer_speed, ghost_speed)
+	return (tilesize * 4 / 9) / max_speed * (1 - 1e-9)
+end
 
 --------------------------------------------------------------------------------
 local function set_ghost_state(state)
@@ -63,8 +84,9 @@ local ghost_start_positions = {
 
 local function reposition_ghosts()
 	for i, ghost in ipairs(gs.GhostPopulation:get_population()) do
-		local pos = ghost_start_positions[i%4]
-		ghost:reposition(pos, nil, i%4)
+		local idx = (i-1)%4 + 1
+		local pos = ghost_start_positions[idx]
+		ghost:reposition(pos, nil, idx)
 	end
 end
 
@@ -131,16 +153,16 @@ function gs.load(map_file_path)
 		qpd.table.merge(gs.game_conf, extinction_conf)
 		qpd.table.merge(gs.game_conf, games_conf)
 	end
+	-- Batch overrides: set by run_headless.lua via --conf flags.
+	if _BATCH_CONF then
+		qpd.table.merge(gs.game_conf, _BATCH_CONF)
+	end
 	if not gs.game_conf then
 		print("Failed to read games.conf or extinction.conf")
 	else
 		gs.headless = gs.game_conf.headless or false
 		gs.game_speed = gs.game_conf.game_speed or 100
 		gs.default_zoom = gs.game_conf.default_zoom
-
-		if gs.game_conf.game_precise_timer then
-			GridActor:enablePreciseTime()
-		end
 
 		if gs.game_conf.enable_new_speciation == true then
 			GeneticPopulation:set_new_speciation(true)
@@ -202,13 +224,25 @@ function gs.load(map_file_path)
 		gs.grid = qpd.grid.new(gs.map_matrix, collisions)
 
 		-- seed with a known value
-		gs.game_conf.seed = gs.game_conf.seed or os.time()
+		gs.game_conf.seed = _BATCH_SEED or gs.game_conf.seed or os.time()
 		qpd.random.seed(gs.game_conf.seed)
-		local this_log_path = "logs/" .. tostring(gs.game_conf.seed )
+
+		-- Build run directory: runs/<strategy>/<seed>/
+		local strategy    = pop_io.strategy_name(gs.game_conf)
+		gs._run_dir       = "runs/" .. strategy .. "/" .. tostring(gs.game_conf.seed)
+		if package.config:sub(1,1) == "\\" then
+			os.execute('mkdir "' .. gs._run_dir:gsub("/", "\\") .. '" 2>nul')
+		else
+			os.execute('mkdir -p "' .. gs._run_dir .. '"')
+		end
+		gs._last_saved_generation = -1
+
+		-- Keep logs/ working as before (data files land in the run dir now).
+		local this_log_path = gs._run_dir .. "/run"
 
 		-- Create a logger
 		local event_logger_file_path = this_log_path .. ".data"
-		local event_logger_columns = {"timestamp", "actor_id", "actor_type", "event_type", "other", "cell_x", "cell_y", "updates", "no_pill_updates", "visited_count", "grid_cell_changes", "collision_count", "fps", "lifetime", "genes"}
+		local event_logger_columns = {"timestamp", "actor_id", "actor_type", "event_type", "other", "cell_x", "cell_y", "updates", "no_pill_updates", "visited_count", "grid_cell_changes", "collision_count", "lifetime", "genes"}
 		local event_logger = qpd.logger:new(event_logger_file_path, event_logger_columns, 10)
 
 		-- Initialze GridActor
@@ -237,24 +271,30 @@ function gs.load(map_file_path)
 		gs.ghost_speed_factor = gs.game_conf.ghost_speed_factor
 		gs.ghost_sequential_home = gs.game_conf.ghost_sequential_home
 
+		local GhostClass = ghost_classes[gs.game_conf.ghost_class] or Ghost
+
 		if gs.game_conf.ghost_shuffle_try_order then
-			Ghost.set_shuffle_try_order(true)
+			GhostClass.set_shuffle_try_order(true)
 		end
 
 		gs.ghost_state_timer = qpd.timer.new(gs.ghost_scatter_time, change_ghost_state_callback)
 		reset_ghost_state()
 		-- print(gs.ghost_state)
 		-- gs.ghost_states = {"scattering", "chasing", "frightened"}
-		Ghost.init(
+		GhostClass.init(
 			gs.grid,
 			gs.ghost_state,
-			gs.game_conf.ghost_target_spread
+			gs.game_conf.ghost_target_spread,
+			gs.game_conf.ghost_fear_spread,
+			gs.game_conf.ghost_fear_on,
+			gs.game_conf.ghost_chase_feared_on,
+			gs.game_conf.ghost_scatter_feared_on
 		)
 
 		if gs.game_conf.ghost_population_target_offset_array then
 			local ghost_population_target_offset_array = qpd.table.read_from_string(gs.game_conf.ghost_population_target_offset_array)
 			gs.GhostPopulation = GeneticPopulation:new(
-				Ghost,
+				GhostClass,
 				#ghost_population_target_offset_array,
 				0,
 				0
@@ -265,12 +305,22 @@ function gs.load(map_file_path)
 			end
 		else
 			gs.GhostPopulation = GeneticPopulation:new(
-				Ghost,
+				GhostClass,
 				gs.game_conf.ghost_active_population,
 				gs.game_conf.ghost_initial_random_population_size or 0,
 				gs.game_conf.ghost_population_history_size or 0
 			)
 		end
+
+		if GhostClass.set_sibling_ghosts then
+			GhostClass.set_sibling_ghosts(gs.GhostPopulation:get_population())
+		end
+
+		if GhostClass.set_pills then
+			GhostClass.set_pills(gs.pillsPopulation:get_population())
+		end
+
+		Ghost.set_fitness_mode(gs.game_conf.ghost_fitness_mode)
 
 		if gs.game_conf.ghost_state_reset_on_autoplayer_capture then
 			for i, ghost in ipairs(gs.GhostPopulation) do
@@ -345,7 +395,7 @@ function gs.load(map_file_path)
 		end
 
 		-- max dt
-		gs.max_dt = (gs.tilemap_view.tilesize / 4) / qpd.value.max(gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
+		gs.max_dt = compute_max_dt(gs.tilemap_view.tilesize, gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
 		gs.game_conf.max_dt = gs.max_dt
 
 		-- save configuration used
@@ -375,7 +425,7 @@ function gs.load(map_file_path)
 					gs.game_speed = 0.1
 				end
 				gs.tilesize_adjusted_speed = gs.game_speed * gs.tilemap_view.tilesize / TILESIZE_SPEED_FACTOR
-				gs.max_dt = (gs.tilemap_view.tilesize / 4) / qpd.value.max(gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
+				gs.max_dt = compute_max_dt(gs.tilemap_view.tilesize, gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
 				print("speed:", gs.game_speed)
 			end
 		gs.actions_keyup['s'] =
@@ -387,7 +437,7 @@ function gs.load(map_file_path)
 					gs.game_speed = gs.game_speed + 10
 				end
 				gs.tilesize_adjusted_speed = gs.game_speed * gs.tilemap_view.tilesize / TILESIZE_SPEED_FACTOR
-				gs.max_dt = (gs.tilemap_view.tilesize / 4) / qpd.value.max(gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
+				gs.max_dt = compute_max_dt(gs.tilemap_view.tilesize, gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
 				print("speed:", gs.game_speed)
 			end
 		gs.actions_keyup['g'] =
@@ -407,15 +457,13 @@ function gs.load(map_file_path)
 end
 
 function gs.draw()
-	if not gs.headless then
-		gs.tilemap_view.camera:draw(
-			function ()
-				gs.tilemap_view:draw()
-				gs.pillsPopulation:draw()
-				gs.AutoPlayerPopulation:draw()
-				gs.GhostPopulation:draw(gs.ghost_state)
-			end)
-	end
+	gs.tilemap_view.camera:draw(
+		function ()
+			gs.tilemap_view:draw()
+			gs.pillsPopulation:draw()
+			gs.AutoPlayerPopulation:draw()
+			gs.GhostPopulation:draw(gs.ghost_state)
+		end)
 
 	gs.fps:draw()
 	love.graphics.print(
@@ -457,17 +505,20 @@ function gs.update(dt)
 	-- center camera
 	-- gs.tilemap_view:follow(dt, gs.player.speed_factor, gs.player:get_center())
 	if not gs.paused then
-		-- dt should not be to high
-		-- dt should not be to high
-		if gs.game_fixed_distance_per_update then
-			-- print("fixed speed")
+		-- Clamp dt to max_dt so each physics step stays within the safe
+		-- envelope (speed*dt <= tilesize/2).  At high game_speed the
+		-- interactive game runs visually slower than real-time, but each
+		-- step the AI sees is physically valid and matches headless behaviour
+		-- (headless runner always passes max_dt as dt).
+		-- Sub-stepping was tried but breaks AI space-time continuity: the AI
+		-- would observe N ticks per wall-clock frame instead of one, which
+		-- changes training dynamics and is not what the network was designed for.
+		if gs.game_fixed_distance_per_update or dt > gs.max_dt then
 			dt = gs.max_dt
-		else
-			if (dt > gs.max_dt) then
-				-- print("ops, dt too high, physics wont work, limiting dt too:", gs.max_dt)
-				dt = gs.max_dt
-			end
 		end
+
+		local ghost_speed      = gs.ghost_speed_factor      * gs.tilesize_adjusted_speed
+		local autoplayer_speed = gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed
 
 		-- clear grid collisions
 		gs.grid:clear_collisions()
@@ -499,9 +550,18 @@ function gs.update(dt)
 
 		-- set ghost state
 		Ghost.set_state(gs.ghost_state)
-		gs.GhostPopulation:update(dt, gs.ghost_speed_factor * gs.tilesize_adjusted_speed, gs.AutoPlayerPopulation:get_population())
+		gs.GhostPopulation:update(dt, ghost_speed, gs.AutoPlayerPopulation:get_population())
 
-		gs.AutoPlayerPopulation:update(dt, gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_state)
+		gs.AutoPlayerPopulation:update(dt, autoplayer_speed, gs.ghost_state)
+
+		-- Checkpoint at every generation boundary (configurable; NEAT only).
+		if gs.game_conf.autoplayer_neat_enable and gs._run_dir then
+			local gen = gs.AutoPlayerPopulation:get_generation()
+			if gen > gs._last_saved_generation then
+				gs._last_saved_generation = gen
+				pop_io.save(gs._run_dir, gs.AutoPlayerPopulation)
+			end
+		end
 	end
 end
 
@@ -528,11 +588,16 @@ function gs.resize(w, h)
 
 	GridActor.set_tilesize(gs.tilemap_view.tilesize)
 	gs.tilesize_adjusted_speed = gs.game_speed * gs.tilemap_view.tilesize / TILESIZE_SPEED_FACTOR
-	gs.max_dt = (gs.tilemap_view.tilesize / 4) / qpd.value.max(gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
+	gs.max_dt = compute_max_dt(gs.tilemap_view.tilesize, gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed, gs.ghost_speed_factor * gs.tilesize_adjusted_speed)
 
 end
 
 function gs.unload()
+	-- Final population checkpoint on clean exit.
+	if gs.game_conf and gs.game_conf.autoplayer_neat_enable
+			and gs.AutoPlayerPopulation and gs._run_dir then
+		pop_io.save(gs._run_dir, gs.AutoPlayerPopulation)
+	end
 	-- the callbacks are saved by the gamestate
 	gs = {}
 end

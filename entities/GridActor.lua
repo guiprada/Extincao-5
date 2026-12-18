@@ -78,7 +78,7 @@ function GridActor:new(o)
 	o._relay_y_counter = 0
 	o._relay_x = 0
 	o._relay_y = 0
-	o._relay_loop_counter = 3 -- controls how many gameloops it takes to relay
+	o._relay_loop_counter = 2 -- controls how many gameloops it takes to relay (2 with tilesize/2 step limit)
 
 	o._type = GridActor.get_type_by_name("generic")
 
@@ -109,7 +109,7 @@ function GridActor:reset(cell)
 	self._relay_y_counter = 0
 	self._relay_x = 0
 	self._relay_y = 0
-	self._relay_loop_counter = 3 -- controls how many gameloops it takes to relay
+	self._relay_loop_counter = 2 -- controls how many gameloops it takes to relay (2 with tilesize/2 step limit)
 
 	self._front.x = self.x
 	self._front.y = self.y
@@ -141,7 +141,7 @@ function GridActor:reposition(cell)
 	self._relay_y_counter = 0
 	self._relay_x = 0
 	self._relay_y = 0
-	self._relay_loop_counter = 3 -- controls how many gameloops it takes to relay
+	self._relay_loop_counter = 2 -- controls how many gameloops it takes to relay (2 with tilesize/2 step limit)
 
 	self._front.x = self.x
 	self._front.y = self.y
@@ -164,8 +164,11 @@ function GridActor:draw()
 end
 
 function GridActor:update(dt, speed)
-	if speed*dt > (GridActor._tilesize/4) then
-		print("physics sanity check failed, Actor traveled distance > tilesize/4")
+	-- Hard limit is strictly < tilesize/2; we budget tilesize*4/9 (~0.444).
+	-- Use 1e-9 tolerance for IEEE 754 rounding (epsilon ~1e-13).
+	if speed*dt > GridActor._tilesize * 4/9 + 1e-9 then
+		print(string.format("physics sanity check failed: speed*dt=%.6f > tilesize*4/9=%.6f  (speed=%.2f dt=%.8f tilesize=%d)",
+			speed*dt, GridActor._tilesize * 4/9, speed, dt, GridActor._tilesize))
 	end
 
 	self._lifetime = self._lifetime +  dt
@@ -403,16 +406,11 @@ function GridActor:log(event_type, other)
 	event_table["visited_count"] = self:get_visited_count()
 	event_table["grid_cell_changes"] = self:get_grid_cell_changes()
 	event_table["collision_count"] = self:get_collision_count()
-	event_table["fps"] = tostring(love.timer.getFPS())
 	event_table["lifetime"] = self:get_lifetime()
 	event_table["genes"] = self:get_genes()
 
 	GridActor._event_logger:log(event_table)
 end
 
-function GridActor:enablePreciseTime()
-	print("GridActor precise timer enabled!")
-	_time_callback = love.timer.getTime
-end
 
 return GridActor

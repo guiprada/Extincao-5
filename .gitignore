@@ -1,7 +1,17 @@
+# ---- runtime output ----
 logs/
 logs_good/
+logs_*/
+reports/
+# runs/ subdirs are generated; only runs/RUNS_FOLDER_IS_NECESSARY is tracked
+runs/*/
 
-data_analysis/__pycache__/
-.vscode/
+# ---- experiment data ----
+# (for Primordial: also add tests_*/ here before first commit)
 *.data*
 *.zip
+*.pd
+
+# ---- tooling ----
+data_analysis/__pycache__/
+.vscode/

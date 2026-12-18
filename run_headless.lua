@@ -147,6 +147,19 @@ if not max_players and not max_updates then
 	max_updates = 500000
 end
 
+-- Guard: if random_init >= players the counter never reaches zero, so
+-- crossover/mutation is never called and the run is pure random search.
+if max_players and _BATCH_CONF then
+	local random_init = _BATCH_CONF.autoplayer_initial_random_population_size
+	if random_init and random_init >= max_players then
+		io.stderr:write(string.format(
+			"[headless] ERROR: autoplayer_initial_random_population_size (%d) >= --players (%d):"
+			.. " random-init phase never ends, evolution never starts. Aborting.\n",
+			random_init, max_players))
+		os.exit(1)
+	end
+end
+
 -- ============================================================
 -- Load and start simulation
 -- ============================================================

@@ -84,6 +84,7 @@ local max_players  = nil   -- stop after this many autoplayer replacements
 local resume_dir   = nil
 local sentinel_file = nil  -- written by batch launcher to detect completion
 _BATCH_CONF = nil          -- conf overrides table populated by --conf flags
+local _conf_value = require "conf_value"
 do
 	local i = 1
 	-- First positional arg (if numeric and not a flag) is max_updates.
@@ -112,11 +113,7 @@ do
 				for line in f:lines() do
 					local key, raw = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
 					if key then
-						local val = tonumber(raw)
-						if val == nil then
-							val = (raw == "true") and true or (raw == "false") and false or raw
-						end
-						_BATCH_CONF[key] = val
+						_BATCH_CONF[key] = _conf_value(raw)
 					end
 				end
 				f:close()
@@ -130,11 +127,7 @@ do
 			local key, raw = kv:match("^([^=]+)=(.*)$")
 			if key then
 				_BATCH_CONF = _BATCH_CONF or {}
-				local val = tonumber(raw)
-				if val == nil then
-					val = (raw == "true") and true or (raw == "false") and false or raw
-				end
-				_BATCH_CONF[key] = val
+				_BATCH_CONF[key] = _conf_value(raw)
 			end
 			i = i + 2
 		else

@@ -5,6 +5,7 @@ local suites = {
 	"test_table",
 	"test_ann_neat",
 	"test_population_io",
+	"test_conf_value",
 }
 
 local total_failures = 0

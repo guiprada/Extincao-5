@@ -17,6 +17,11 @@ local pop_io = require "qpd.population_io"
 
 local t = runner.new("population_io")
 
+-- Pin the PRNG so the fixture genome's topology (and therefore
+-- the per-neuron / per-link assertion loops) produce a stable count
+-- across LuaJIT versions and qpd submodule bumps.
+math.randomseed(42)
+
 -- ============================================================
 -- Helper: build a small ANN with some mutations applied
 -- ============================================================
@@ -187,9 +192,9 @@ local fake_pop = {
 }
 function fake_pop:get_generation() return math.floor(self._count / self._active_size) end
 
--- Write to /tmp for the test.
-local tmp_dir = "/tmp/pop_io_test_" .. tostring(os.time())
-os.execute('mkdir -p "' .. tmp_dir .. '"')
+-- Fixed path avoids same-second collisions between concurrent test runs.
+local tmp_dir = "/tmp/pop_io_test_unit"
+os.execute('rm -rf "' .. tmp_dir .. '" && mkdir -p "' .. tmp_dir .. '"')
 
 local save_ok = pop_io.save(tmp_dir, fake_pop)
 t:ok(save_ok, "pop_io.save: returns true on success")

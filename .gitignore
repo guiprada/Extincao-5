@@ -16,3 +16,4 @@ runs/*/
 data_analysis/__pycache__/
 .vscode/
 lua/
+batch_*.log

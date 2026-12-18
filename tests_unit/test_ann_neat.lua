@@ -97,16 +97,31 @@ local ok, err = pcall(function()
 end)
 t:ok(ok, "add_link loopback: does not crash  " .. (ok and "" or ("error: " .. tostring(err))))
 
--- ---- add_neuron: layer count grows ----
+-- ---- add_neuron: neuron count strictly increases ----
+-- Use a fully-connected 2-in/1-out genome: every link qualifies (enabled,
+-- non-recurrent, non-bias input), so add_neuron MUST succeed on every call.
+-- A non-decreasing assertion passes even if add_neuron does nothing at all;
+-- assert strict increase so a no-op implementation goes red.
 
 local ann4    = make_ann(2, 1, true)
 local genome4 = ann4:get_genome()
-local layers_before = #genome4._unique_layers
+local neurons_before = #genome4._neurons
 
 for _ = 1, 5 do genome4:add_neuron() end
 
-t:ok(#genome4._unique_layers >= layers_before,
-	"add_neuron: unique_layers count non-decreasing after add_neuron calls")
+t:ok(#genome4._neurons > neurons_before,
+	string.format("add_neuron: neuron count strictly increased (before=%d after=%d)",
+		neurons_before, #genome4._neurons))
+
+-- add_neuron must also work from a minimal 1-link genome (the small-genome
+-- branch with n_links=1 previously computed random(1,0) -- an inverted range).
+local ann4b    = make_ann(1, 1, true)  -- 1 input, 1 output, fully connected = 1 link
+local genome4b = ann4b:get_genome()
+local neurons_before_b = #genome4b._neurons
+genome4b:add_neuron()
+t:ok(#genome4b._neurons > neurons_before_b,
+	string.format("add_neuron: succeeds on 1-link genome (before=%d after=%d)",
+		neurons_before_b, #genome4b._neurons))
 
 -- ---- layer sort stability: # unchanged after sort ----
 -- Defensive invariant from the observed LuaJIT sort corruption bug.

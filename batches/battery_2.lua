@@ -8,12 +8,12 @@
 -- Usage:
 --   lua run_batch.lua batches/battery_2.lua
 
-local N_PLAYERS = 300   -- autoplayer replacements per run
+local N_PLAYERS = 3000  -- autoplayer replacements per run
 
 -- Shared fixed-topology population settings.
 local FIXED = {
 	autoplayer_neat_enable                    = false,
-	autoplayer_initial_random_population_size = 3000,
+	autoplayer_initial_random_population_size = 300,   -- must be < N_PLAYERS so evolution starts
 	autoplayer_population_history_size        = 300,
 }
 

@@ -254,4 +254,4 @@ t:eq(stub_gp:get_generation(), 2, "GeneticPopulation: get_generation() = 2 after
 -- Summary
 -- ============================================================
 
-os.exit(t:summary() == 0 and 0 or 1)
+return t:summary()

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>ann.js vs Lua — golden vector test</title>
+<style>
+  body { font: 13px/1.5 monospace; margin: 2rem; max-width: 60rem; }
+  .pass { color: #176a3a; }
+  .fail { color: #b3261e; font-weight: bold; }
+  h1 { font-size: 1.1rem; }
+  pre { background: #f4f4f4; padding: .75rem; overflow-x: auto; }
+</style>
+<h1>ann.js vs Lua — golden vector test</h1>
+<div id="out">running…</div>
+
+<script type="module">
+// The contract: replaying vectors.json's input SEQUENCE through a fresh
+// network built from genome.json must reproduce every recorded output.
+// The outputs were produced by qpd/ann_neat.lua, which is the reference.
+
+const EPSILON = 1e-12;
+
+const results = [];
+let maxDeviation = 0;
+
+function ok(cond, label, detail) {
+  results.push({ pass: !!cond, label, detail: detail || "" });
+}
+
+function close(actual, expected, label) {
+  if (typeof actual !== "number" || !isFinite(actual)) {
+    ok(false, label, `actual is not a finite number: ${actual}`);
+    return;
+  }
+  const d = Math.abs(actual - expected);
+  if (d > maxDeviation) maxDeviation = d;
+  ok(d <= EPSILON, label,
+     d <= EPSILON ? "" : `expected ${expected}, got ${actual}, |delta| = ${d.toExponential(3)}`);
+}
+
+async function fixtureNames() {
+  const r = await fetch("fixtures/manifest.json");
+  if (!r.ok) throw new Error(`manifest.json: HTTP ${r.status}`);
+  return (await r.json()).fixtures;
+}
+
+async function runFixture(name, buildNetwork) {
+  let genome, fixture;
+  try {
+    const [g, v] = await Promise.all([
+      fetch(`fixtures/${name}/genome.json`).then(r => r.json()),
+      fetch(`fixtures/${name}/vectors.json`).then(r => r.json()),
+    ]);
+    genome = g; fixture = v;
+  } catch (e) {
+    ok(false, `[${name}] fixtures load`, String(e));
+    return;
+  }
+
+  const m = fixture.meta;
+  const fns = [...new Set(genome.neurons.map(n => n.activation_function_name))].sort();
+  ok(true, `[${name}] loaded — ${m.n_neurons} neurons, ${m.n_links_enabled} links, ` +
+           `${fixture.vectors.length} vectors, activations: ${fns.join("+")}`);
+
+  let net;
+  try {
+    net = buildNetwork(genome);
+  } catch (e) {
+    ok(false, `[${name}] buildNetwork()`, String(e));
+    return;
+  }
+
+  // structure first, before any arithmetic
+  ok(net.layers.length === m.n_layers,
+     `[${name}] layer count is ${m.n_layers}`, `got ${net.layers.length}`);
+  ok(net.layers[0].length === m.first_layer_size,
+     `[${name}] first layer holds ${m.first_layer_size}`, `got ${net.layers[0].length}`);
+  ok(net.layers[net.layers.length - 1].length === m.last_layer_size,
+     `[${name}] last layer holds ${m.last_layer_size}`, `got ${net.layers[net.layers.length - 1].length}`);
+
+  // golden vectors, replayed IN ORDER through one network.
+  // Order matters: a recurrent genome is stateful, so this must not be
+  // reordered or run against a fresh network per vector.
+  let bad = 0;
+  for (const v of fixture.vectors) {
+    let outputs;
+    try {
+      outputs = net.getOutputs(v.inputs);
+    } catch (e) {
+      ok(false, `[${name}] vector "${v.label}" threw`, String(e));
+      bad++;
+      continue;
+    }
+    if (!Array.isArray(outputs) || outputs.length !== v.outputs.length) {
+      ok(false, `[${name}] vector "${v.label}" output shape`,
+         `expected ${v.outputs.length}, got ${outputs && outputs.length}`);
+      bad++;
+      continue;
+    }
+    const before = results.length;
+    for (let i = 0; i < v.outputs.length; i++) {
+      close(outputs[i], v.outputs[i], `[${name}] vector "${v.label}" output[${i}]`);
+    }
+    if (results.slice(before).some(r => !r.pass)) bad++;
+  }
+  ok(bad === 0, `[${name}] all ${fixture.vectors.length} golden vectors reproduced`,
+     `${bad} vector(s) differ`);
+}
+
+async function main() {
+  let buildNetwork;
+  try {
+    const mod = await import("./ann.js");
+    buildNetwork = mod.buildNetwork;
+    ok(typeof buildNetwork === "function", "ann.js exports buildNetwork()");
+    if (typeof buildNetwork !== "function") return;
+  } catch (e) {
+    ok(false, "ann.js imports", String(e));
+    return;
+  }
+
+  let names;
+  try {
+    names = await fixtureNames();
+    ok(Array.isArray(names) && names.length > 0,
+       `manifest lists ${names.length} fixture(s): ${names.join(", ")}`);
+  } catch (e) {
+    ok(false, "manifest loads", String(e));
+    return;
+  }
+
+  // Every activation function the fixtures exercise is reported, so a trap
+  // that no fixture reaches cannot hide behind a green run.
+  const covered = new Set();
+  for (const name of names) {
+    const before = results.length;
+    await runFixture(name, buildNetwork);
+    for (const r of results.slice(before)) {
+      const mm = r.label.match(/activations: (.+)$/);
+      if (mm) mm[1].split("+").forEach(f => covered.add(f));
+    }
+  }
+  ok(covered.size > 0, `activation functions covered: ${[...covered].sort().join(", ")}`);
+}
+
+main().catch(e => ok(false, "test harness", String(e))).finally(() => {
+  const failed = results.filter(r => !r.pass);
+  const lines = results.map(r =>
+    `<div class="${r.pass ? "pass" : "fail"}">${r.pass ? "PASS" : "FAIL"} ${r.label}${r.detail ? "  —  " + r.detail : ""}</div>`
+  );
+  // Failures repeated at the top: a dumped DOM is read by grep, not by eye.
+  const summary = failed.length === 0
+    ? `<div class="pass">ALL TESTS PASSED (${results.length} assertions, max deviation ${maxDeviation.toExponential(3)})</div>`
+    : `<div class="fail">TESTS FAILED: ${failed.length} of ${results.length} assertions</div>`;
+  document.getElementById("out").innerHTML =
+    `<pre>RESULT: ${results.length - failed.length} passed, ${failed.length} failed</pre>` +
+    summary + "<hr>" + lines.join("\n");
+});
+</script>

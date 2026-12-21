@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.." || exit 1
 # Floor on the assertion count, so a suite that silently SHRINKS is a failure
 # rather than a green run. Raise it when fixtures are added; never lower it to
 # make a run pass.
-MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-306}"   # 3 fixtures: b1_lifetime, nb4_lifetime, synthetic
+MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-488}"   # synthetic only; raise to 1650 when b1/nb4 arrive
 
 BIN="${EXT5_HEADLESS_SHELL:-/home/guiprada/.local/opt/portal-webtest/chrome-headless-shell-linux64/chrome-headless-shell}"
 [ -x "$BIN" ] || { echo "no headless browser at $BIN" >&2
@@ -70,5 +70,9 @@ if [ "$PASSED" -lt "$MIN_ASSERTIONS" ]; then
 	exit 1
 fi
 
-echo "  ALL TESTS PASSED ($PASSED assertions)"
+# The page computes a max deviation across every comparison; surface it. It is
+# how "tolerated" is told apart from "identical" -- e.g. Math.tanh deviates by
+# ~1 ulp, under the 1e-12 epsilon, and only this number shows that.
+DEV=$(sed -n 's/.*max deviation \([0-9.e+-]*\).*/\1/p' "$DOM" | head -1)
+echo "  ALL TESTS PASSED ($PASSED assertions, max deviation ${DEV:-unknown})"
 exit 0

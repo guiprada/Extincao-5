@@ -99,6 +99,35 @@ async function runFixture(name, buildNetwork) {
     for (let i = 0; i < v.outputs.length; i++) {
       close(outputs[i], v.outputs[i], `[${name}] vector "${v.label}" output[${i}]`);
     }
+
+    // ⛔ OUTPUTS ALONE ARE A WEAK CONTRACT. An output neuron whose
+    // activation is binary_step quantizes every upstream error to 0 or 1.
+    // MEASURED 2026-12-21: with b1_lifetime alone and tanh perturbed by 1e-9
+    // relative, comparing outputs only reported "40 passed, 0 failed" and
+    // exited 0 -- a wrong hidden neuron, fully invisible.
+    //
+    // The exporter records EVERY neuron's activation for precisely this
+    // reason, and for two days nothing read it. Compare them in the
+    // exporter's order: layer by layer, and within a layer by y, which is
+    // the order net.layers iterates.
+    const neuronCount = net.layers.reduce((n, l) => n + l.length, 0);
+    if (!Array.isArray(v.activations)) {
+      ok(false, `[${name}] vector "${v.label}" records activations`,
+         "no activations array -- regenerate the fixture with tools/export_genome.lua");
+    } else if (v.activations.length !== neuronCount) {
+      ok(false, `[${name}] vector "${v.label}" activation count`,
+         `network has ${neuronCount} neurons, fixture recorded ${v.activations.length}`);
+    } else {
+      let k = 0;
+      for (const layer of net.layers) {
+        for (const neuron of layer) {
+          close(neuron.activationOutput, v.activations[k],
+                `[${name}] vector "${v.label}" activation[${k}] (neuron ${neuron.id}, ${neuron.activationFunctionName})`);
+          k++;
+        }
+      }
+    }
+
     if (results.slice(before).some(r => !r.pass)) bad++;
   }
   ok(bad === 0, `[${name}] all ${fixture.vectors.length} golden vectors reproduced`,

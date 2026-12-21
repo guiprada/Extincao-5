@@ -143,4 +143,59 @@ end
 t:eq(total_in_layers, #genome5b._neurons,
 	"layer sort: total neurons in _layers equals genome neuron count")
 
+-- ---- link enable/disable ----
+-- _Link_Gene:set_enabled was written `self._enabled = value or true`, and in
+-- Lua `false or true` is true -- so the setter could only ever ENABLE. Two
+-- callers depend on it: add_neuron (disables the link it splits) and
+-- _Genome.from_data (restores a saved disabled link). Both silently no-opped.
+
+local ann_en    = make_ann(2, 1, true)
+local genome_en = ann_en:get_genome()
+local link_en   = genome_en._links[1]
+
+t:ok(link_en:is_enabled(), "set_enabled: a fresh link gene starts enabled")
+
+link_en:set_enabled(false)
+t:eq(link_en:is_enabled(), false, "set_enabled(false) actually disables the link")
+
+link_en:set_enabled(true)
+t:eq(link_en:is_enabled(), true, "set_enabled(true) re-enables the link")
+
+-- The `or true` was presumably meant as "default to enabled when called bare".
+-- Keep that behaviour so the fix cannot regress a caller relying on it.
+link_en:set_enabled(false)
+link_en:set_enabled()
+t:eq(link_en:is_enabled(), true, "set_enabled() with no argument defaults to enabled")
+
+-- add_neuron splits a link and must disable the original, or the genome keeps
+-- the direct path AND the new two-hop path (not NEAT).
+local ann_split    = make_ann(2, 1, true)
+local genome_split = ann_split:get_genome()
+local before_links = #genome_split._links
+genome_split:add_neuron()
+local disabled_after = 0
+for _, lg in ipairs(genome_split._links) do
+	if not lg:is_enabled() then disabled_after = disabled_after + 1 end
+end
+t:ok(#genome_split._links > before_links, "add_neuron: adds links")
+t:ok(disabled_after >= 1, "add_neuron: disables the link it split  (got " .. disabled_after .. " disabled)")
+
+-- A saved genome must round-trip: a disabled link stays disabled on load, and
+-- the forward pass must not carry its weight.
+local round_trip_data = {
+	hidden_layers_activation_function_name = "tanh",
+	neurons = {
+		{ id = 1, neuron_type = "input",  x = 0, y = 0, activation_function_name = "identity", activation_response = 1 },
+		{ id = 2, neuron_type = "output", x = 1, y = 0, activation_function_name = "identity", activation_response = 1 },
+	},
+	links = {
+		{ id = 99, input_neuron_id = 1, output_neuron_id = 2, weight = 2.0, enabled = false },
+	},
+}
+local ann_rt = ANN.from_genome_data(round_trip_data)
+t:eq(ann_rt:get_genome()._links[1]:is_enabled(), false,
+	"from_data: a disabled link stays disabled")
+t:eq(ann_rt:get_outputs({3.0})[1], 0,
+	"from_data: the forward pass ignores a disabled link  (6 means it was resurrected)")
+
 return t:summary()

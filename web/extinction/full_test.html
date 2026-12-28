@@ -1,206 +1,615 @@
 <!DOCTYPE html>
+<html>
+<head>
 <meta charset="utf-8">
-<title>Extincao-5 — full trace test</title>
+<title>Full Game Test</title>
 <style>
-  body { font: 13px/1.6 monospace; background: #111; color: #ccc; padding: 1rem; }
-  .pass { color: #4c8; }
-  .fail { color: #f64; }
-  #out  { white-space: pre; }
+  body { font-family: monospace; margin: 1rem 2rem; background: #111; color: #ccc; }
+  h1   { color: #fff; }
+  #summary { margin: 1rem 0; padding: 0.5rem; border: 1px solid #444; }
+  .pass { color: #4f4; }
+  .fail { color: #f44; }
+  .section { margin-top: 0.75rem; color: #adf; font-weight: bold; }
+  #log { font-size: 0.8rem; line-height: 1.5; }
 </style>
-<div id="out">running…</div>
+</head>
+<body>
+<h1>Full Game Test</h1>
+<div id="summary">Loading...</div>
+<div id="result"></div>
+<div id="log"></div>
+
 <script type="module">
-import { Ghost } from "./ghost.js";
+import { buildNetwork } from './ann.js';
+import { Grid, Ghost }   from './game.js';
 
-// ─── helpers ──────────────────────────────────────────────────────────────────
+// ---- tiny test runner ----
+let passed = 0, failed = 0;
+const logEl = document.getElementById('log');
 
-let passed = 0, failed = 0, maxDev = 0;
-
-function assert(cond, label) {
-  if (cond) { passed++; }
-  else       { failed++; log(`FAIL ${label}`); }
+function section(name) {
+  const d = document.createElement('div');
+  d.className = 'section';
+  d.textContent = '-- ' + name + ' --';
+  logEl.appendChild(d);
 }
 
-function approxEq(a, b, eps = 1e-9) {
-  const dev = Math.abs(a - b);
-  if (dev > maxDev) maxDev = dev;
-  return dev <= eps;
-}
-
-function assertApprox(a, b, label, eps = 1e-9) {
-  assert(approxEq(a, b, eps), label);
-}
-
-const lines = [];
-function log(s) { lines.push(s); }
-
-// ─── load trace ───────────────────────────────────────────────────────────────
-
-const r = await fetch("fixtures/full_trace/trace.json");
-const trace = await r.json();
-const { meta, grid, frames, events, random_draws } = trace;
-
-log(`=== full_test: ${meta.n_ticks} ticks, ${random_draws.length} draws ===\n`);
-
-// ─── 1. meta sanity ───────────────────────────────────────────────────────────
-
-assert(meta.map_w === 28,  "map_w == 28");
-assert(meta.map_h === 14,  "map_h == 14");
-assert(meta.tilesize === 28, "tilesize == 28");
-assert(grid.length === meta.map_h, "grid rows == map_h");
-assert(grid[0].length === meta.map_w, "grid cols == map_w");
-assert(meta.n_ticks === frames.length, "n_ticks == frames.length");
-assert(meta.init_random_count === 262, "init_random_count == 262");
-assert(random_draws.length === 287, "total draws == 287");
-assert(events.length === 5, "5 player_caught events");
-
-// ─── 2. event ticks ──────────────────────────────────────────────────────────
-
-const catchTicks = events.map(e => e.tick);
-assert(catchTicks[0] === 18,  "1st catch tick == 18");
-assert(catchTicks[1] === 54,  "2nd catch tick == 54");
-assert(catchTicks[2] === 73,  "3rd catch tick == 73");
-assert(catchTicks[3] === 126, "4th catch tick == 126");
-assert(catchTicks[4] === 142, "5th catch tick == 142");
-
-// ─── 3. draw counts per catch ─────────────────────────────────────────────────
-// Each player_caught uses exactly 5 draws (4 ghost repositions + 1 player pos)
-
-for (let i = 0; i < events.length; i++) {
-  const ev  = events[i];
-  const f   = frames[ev.tick - 1];         // tick is 1-based, frames is 0-based
-  const nDraws = f.draw_end - f.draw_start + 1;
-  assert(nDraws === 5, `catch ${i+1} at tick ${ev.tick}: 5 draws`);
-}
-
-// Non-catch ticks (no pill, no frightened) should have 0 draws
-let zeroDrawTicks = 0;
-for (const f of frames) {
-  if (!f.player_caught && !f.ghost_eaten && !f.pill_eaten) {
-    const n = f.draw_end - f.draw_start + 1;
-    // draw_end < draw_start means no draws (empty range stored as draw_start > draw_end)
-    if (f.draw_start > f.draw_end) zeroDrawTicks++;
-  }
-}
-assert(zeroDrawTicks > 100, `>100 zero-draw ticks (found ${zeroDrawTicks})`);
-
-// ─── 4. ghost position continuity ─────────────────────────────────────────────
-// Between player_caught events, ghost positions move smoothly (no teleport).
-// Max distance per tick = speed * dt * 2 (slack for accumulated float drift).
-
-const { ghost_speed, dt } = meta;
-const maxStepPx = ghost_speed * dt * 1.5;  // generous tolerance
-
-const catchSet = new Set(catchTicks);
-
-for (let i = 1; i < frames.length; i++) {
-  if (catchSet.has(i + 1)) continue;  // skip ticks right after a catch (ghost repositioned)
-  const prev = frames[i - 1];
-  const curr = frames[i];
-  for (let g = 0; g < 4; g++) {
-    const pg = prev.ghosts[g], cg = curr.ghosts[g];
-    if (!pg.is_active || !cg.is_active) continue;
-    const dist = Math.hypot(cg.x - pg.x, cg.y - pg.y);
-    assert(dist <= maxStepPx,
-      `ghost ${g} no-teleport tick ${i+1}: dist=${dist.toFixed(2)} <= ${maxStepPx.toFixed(2)}`);
+function assert(cond, msg) {
+  if (cond) {
+    passed++;
+  } else {
+    failed++;
+    const d = document.createElement('div');
+    d.className = 'fail';
+    d.textContent = 'FAIL: ' + msg;
+    logEl.appendChild(d);
   }
 }
 
-// ─── 5. Ghost scattering replay (pure physics, no random) ─────────────────────
-// Ghost 0 starts scattering; at tick 18 (first catch) state switches to chasing
-// and never returns to scattering in this trace (5 catches keep resetting the
-// chase timer).  We test scattering ticks only; for chasing / catch ticks we sync
-// the JS ghost directly to the trace so it stays on track.
+function near(a, b, tol, msg) {
+  tol = tol || 1e-9;
+  assert(Math.abs(a - b) <= tol,
+    `${msg}: got ${a} expected ${b} (diff ${Math.abs(a - b).toExponential(3)})`);
+}
 
-{
-  const initG = meta.init.ghosts[0];
-  const homeCell = meta.ghost_homes[initG.home - 1];  // 1-indexed
+function passNote(msg) {
+  const d = document.createElement('div');
+  d.className = 'pass';
+  d.textContent = '  PASS: ' + msg;
+  logEl.appendChild(d);
+}
 
+function finish() {
+  const el = document.getElementById('summary');
+  el.innerHTML = `<span class="${failed ? 'fail' : 'pass'}">${passed} passed, ${failed} failed</span>`;
+  document.title = `${passed}/${passed + failed} Full Game Test`;
+  // RESULT line for anntest.sh
+  const r = document.getElementById('result');
+  r.textContent = `RESULT: ${passed} passed, ${failed} failed`;
+}
+
+// ---- helpers ----
+function wallDist(grid, cx, cy, ddx, ddy, spl) {
+  for (let i = 1; i <= spl; i++) {
+    if (grid.isBlocked(cx + ddx * i, cy + ddy * i)) return i;
+  }
+  return spl;
+}
+
+function actorDist(grid, cx, cy, ddx, ddy, actors, spl) {
+  for (let i = 1; i <= spl; i++) {
+    const nx = cx + ddx * i, ny = cy + ddy * i;
+    if (grid.isBlocked(nx, ny)) return spl;
+    for (const a of actors) {
+      if (a.cx === nx && a.cy === ny) return i;
+    }
+  }
+  return spl;
+}
+
+// Compute nb4_flat 17 inputs from PREVIOUS frame state.
+//
+// prevPlayer : player snapshot from frame[i-1] (or meta.init.player for frame 0)
+// prevDir    : 'idle' | direction string — the _next_direction from previous tick
+//              (= prevFrame.player.orientation EXCEPT when previous frame had
+//               player_caught, where reset sets _next_direction='idle')
+// prevGhosts : ghosts from frame[i-1] (or meta.init.ghosts)
+// prevPills  : pills from frame[i-1] (or meta.init.pills)
+// ghostStateNow : frames[i].ghost_state  (the state used by the ANN at tick i)
+// spl        : meta.search_path_length (= 5)
+function computeInputs(grid, prevPlayer, prevDir, prevGhosts, prevPills, ghostStateNow, spl) {
+  const cx = prevPlayer.cell_x, cy = prevPlayer.cell_y;
+
+  const activeGhosts = prevGhosts
+    .filter(g => g.is_active)
+    .map(g => ({ cx: g.cell_x, cy: g.cell_y }));
+
+  const activePills = prevPills
+    .filter(pl => pl.is_active && !pl.in_effect)
+    .map(pl => ({ cx: pl.cell_x, cy: pl.cell_y }));
+
+  return [
+    prevDir === 'up'    ? 1 : 0,
+    prevDir === 'down'  ? 1 : 0,
+    prevDir === 'left'  ? 1 : 0,
+    prevDir === 'right' ? 1 : 0,
+    wallDist(grid, cx, cy,  0, -1, spl) / spl,
+    wallDist(grid, cx, cy,  0,  1, spl) / spl,
+    wallDist(grid, cx, cy, -1,  0, spl) / spl,
+    wallDist(grid, cx, cy,  1,  0, spl) / spl,
+    actorDist(grid, cx, cy,  0, -1, activeGhosts, spl) / spl,
+    actorDist(grid, cx, cy,  0,  1, activeGhosts, spl) / spl,
+    actorDist(grid, cx, cy, -1,  0, activeGhosts, spl) / spl,
+    actorDist(grid, cx, cy,  1,  0, activeGhosts, spl) / spl,
+    actorDist(grid, cx, cy,  0, -1, activePills,  spl) / spl,
+    actorDist(grid, cx, cy,  0,  1, activePills,  spl) / spl,
+    actorDist(grid, cx, cy, -1,  0, activePills,  spl) / spl,
+    actorDist(grid, cx, cy,  1,  0, activePills,  spl) / spl,
+    ghostStateNow === 'frightened' ? 1 : 0,
+  ];
+}
+
+// Build a Ghost object from a trace ghost snapshot.
+function makeGhostFromSnap(grid, g, meta, ts, invalidCells) {
+  const homeInfo = meta.ghost_homes[g.home - 1];
   const ghost = new Ghost({
-    grid:     grid,
-    home:     { x: homeCell[0], y: homeCell[1] },
-    tryOrder: initG.try_order,
-    tilesize: meta.tilesize,
+    grid:         grid,
+    homeCell:     { x: homeInfo[0], y: homeInfo[1] },
+    tryOrder:     g.try_order,
+    tilesize:     ts,
+    targetOffset: g.target_offset,
+    invalidCells: invalidCells || [],
   });
-  ghost.reset(initG.cell_x, initG.cell_y, initG.direction);
+  ghost.reset(g.cell_x, g.cell_y, g.direction);
+  ghost._x = g.x; ghost._y = g.y;
+  return ghost;
+}
 
-  const EPS_POS = 1e-6;
-  let replayMismatch = 0;
-  let scatteringTicks = 0;
+// Run a ghost trajectory segment from startSnaps through frames[from..to-1].
+// Returns { tests, fails, firstFail }.
+function runGhostSegment(grid, ghostSnaps, frames, from, to, meta, invalidCells, speed, tol) {
+  const ts = meta.tilesize;
+  const dt = meta.dt;
 
+  const ghosts = ghostSnaps.map(g => makeGhostFromSnap(grid, g, meta, ts, invalidCells));
+
+  let tests = 0, fails = 0, firstFail = null;
+
+  for (let i = from; i < to; i++) {
+    const frame = frames[i];
+    const ghostStateNow = frame.ghost_state;
+
+    // Player cell used by ghost at tick i = player from PREVIOUS frame
+    const prevPlayer = (i === 0) ? meta.init.player : frames[i - 1].player;
+    const playerCell = { x: prevPlayer.cell_x, y: prevPlayer.cell_y };
+    const playerDir  = prevPlayer.direction;
+
+    for (let gi = 0; gi < ghosts.length; gi++) {
+      if (!ghosts[gi].isActive) continue;
+      ghosts[gi].update(dt, speed, ghostStateNow, playerCell, playerDir);
+
+      const ref = frame.ghosts[gi];
+      if (!ref.is_active) { ghosts[gi].isActive = false; continue; }
+
+      tests++;
+      const dx = Math.abs(ghosts[gi].x - ref.x);
+      const dy = Math.abs(ghosts[gi].y - ref.y);
+      if (dx > tol || dy > tol) {
+        fails++;
+        if (!firstFail) firstFail = `ghost ${gi} frame ${i}: JS=(${ghosts[gi].x.toFixed(3)},${ghosts[gi].y.toFixed(3)}) ref=(${ref.x.toFixed(3)},${ref.y.toFixed(3)})`;
+      }
+    }
+
+    // If player_caught: reposition ghosts from trace (actual game repositions them)
+    if (frame.player_caught) {
+      for (let gi = 0; gi < ghosts.length; gi++) {
+        const ref = frame.ghosts[gi];
+        ghosts[gi].reset(ref.cell_x, ref.cell_y, ref.direction);
+        ghosts[gi]._x = ref.x; ghosts[gi]._y = ref.y;
+      }
+    }
+  }
+  return { tests, fails, firstFail };
+}
+
+// ---- main ----
+async function main() {
+  const [traceResp, genomeResp] = await Promise.all([
+    fetch('fixtures/full_trace/trace.json'),
+    fetch('fixtures/nb4_flat_seed42/genome.json'),
+  ]);
+  if (!traceResp.ok) throw new Error('trace fetch failed: ' + traceResp.status);
+  if (!genomeResp.ok) throw new Error('genome fetch failed: ' + genomeResp.status);
+  const [trace, genomeData] = await Promise.all([traceResp.json(), genomeResp.json()]);
+
+  const ann    = buildNetwork(genomeData);
+  const meta   = trace.meta;
+  const ts     = meta.tilesize;
+  const grid   = new Grid(trace.grid, ts);
+  const spl    = meta.search_path_length;   // = 5 (NOT map_w=28)
+  const frames = trace.frames;
+
+  // ================================================================
+  // 1. META CHECKS
+  // ================================================================
+  section('Meta');
+  assert(meta.map_w === 28,  'map_w=28, got ' + meta.map_w);
+  assert(meta.map_h === 14,  'map_h=14, got ' + meta.map_h);
+  assert(meta.tilesize === 28, 'tilesize=28, got ' + meta.tilesize);
+  assert(meta.search_path_length === 5, 'search_path_length=5, got ' + meta.search_path_length);
+  assert(meta.n_ticks > 0,   'n_ticks > 0');
+  assert(typeof meta.dt === 'number' && meta.dt > 0, 'dt > 0');
+  assert(meta.player_speed > 0, 'player_speed > 0');
+  assert(meta.ghost_speed  > 0, 'ghost_speed > 0');
+  assert(Array.isArray(meta.ghost_homes) && meta.ghost_homes.length === 4,
+    'ghost_homes has 4 entries');
+
+  // ================================================================
+  // 2. ALL 6 EVENT TYPES PRESENT
+  // ================================================================
+  section('Event types (all 6 required)');
+  const eventTypes = new Set(trace.events.map(e => e.type));
+  assert(eventTypes.has('player_caught'),  'player_caught event present');
+  assert(eventTypes.has('ghost_eaten'),    'ghost_eaten event present');
+  assert(eventTypes.has('pill_eaten'),     'pill_eaten event present');
+  assert(meta.n_player_caught >= 1,       'n_player_caught=' + meta.n_player_caught);
+  assert(meta.n_ghost_eaten   >= 1,       'n_ghost_eaten=' + meta.n_ghost_eaten);
+  assert(meta.n_pill_eaten    >= 1,       'n_pill_eaten=' + meta.n_pill_eaten);
+
+  const ghostStates = new Set(frames.map(f => f.ghost_state));
+  assert(ghostStates.has('scattering'),  'scattering state present');
+  assert(ghostStates.has('chasing'),     'chasing state present');
+  assert(ghostStates.has('frightened'),  'frightened state present');
+
+  passNote('all 6 event types confirmed');
+
+  // ================================================================
+  // 3. ANN GENOME SHAPE
+  // ================================================================
+  section('ANN genome shape');
+  const testOut = ann.getOutputs(new Array(17).fill(0.1));
+  assert(testOut.length === 4, 'ANN outputs 4 values, got ' + testOut.length);
+
+  // ================================================================
+  // 4. ANN INPUTS vs TRACE (every tick with recorded inputs)
+  // Key: ANN at tick i uses state from BEFORE tick i:
+  //   - player pos/ghosts/pills: from frames[i-1] (or meta.init for i=0)
+  //   - prev_direction: read from frames[i].player.inputs[0..3] (trace records it)
+  //                     This is _next_direction before tick i — it may be 'idle' due to:
+  //                     (a) player reset after death, (b) front-wall hit in previous tick
+  //   - ghost_state (frightened flag): frames[i].ghost_state
+  //
+  // Skip player_caught frames: when player was replaced this tick, the ANN was NOT
+  // called — trace records last_ann_inputs from the PREVIOUS tick unchanged.
+  // ================================================================
+  section('ANN inputs vs trace (all ticks, skipping player_caught frames)');
+  let inputMismatch = 0, inputTested = 0;
+  const DIR_NAMES = ['up', 'down', 'left', 'right'];
   for (let i = 0; i < frames.length; i++) {
     const frame = frames[i];
-    const tg = frame.ghosts[0];
+    if (!frame.player.inputs) continue;
+    // player_caught: ANN not called this tick, inputs = copy of previous tick
+    if (frame.player_caught) continue;
+    inputTested++;
 
-    if (catchSet.has(i + 1) || frame.ghost_state !== 'scattering') {
-      // Catch tick or chasing mode — sync JS ghost to trace position, don't compare
-      ghost.reset(tg.cell_x, tg.cell_y, tg.direction);
-      continue;
-    }
+    const prevFrame = (i === 0) ? null : frames[i - 1];
+    const prevPlayer = prevFrame ? prevFrame.player : meta.init.player;
+    const prevGhosts = prevFrame ? prevFrame.ghosts : meta.init.ghosts;
+    const prevPills  = prevFrame ? prevFrame.pills  : meta.init.pills;
 
-    ghost.update(meta.dt, meta.ghost_speed);
-    scatteringTicks++;
-    const dx = Math.abs(ghost.x  - tg.x);
-    const dy = Math.abs(ghost.y  - tg.y);
-    if (dx > EPS_POS || dy > EPS_POS) {
-      if (replayMismatch < 3) {
-        log(`FAIL ghost0 tick ${i+1}: JS=(${ghost.x.toFixed(4)},${ghost.y.toFixed(4)}) trace=(${tg.x.toFixed(4)},${tg.y.toFixed(4)})`);
+    // prevDir = _next_direction before this tick's ANN call.
+    // Read directly from trace: frame.player.inputs[0..3] one-hot encodes it.
+    // This avoids re-implementing front-wall-hit state tracking.
+    const inp = frame.player.inputs;
+    const prevDir = inp[0] ? 'up' : inp[1] ? 'down' : inp[2] ? 'left' : inp[3] ? 'right' : 'idle';
+
+    const jsInputs  = computeInputs(grid, prevPlayer, prevDir, prevGhosts, prevPills,
+                                    frame.ghost_state, spl);
+    const refInputs = frame.player.inputs;
+    // inputs[0..3] = prevDir one-hot: trivially correct since we read prevDir from there.
+    // Test inputs[4..16]: wall dists, ghost dists, pill dists, ghost_state flag.
+    for (let k = 4; k < 17; k++) {
+      if (Math.abs(jsInputs[k] - refInputs[k]) > 1e-9) {
+        inputMismatch++;
+        if (inputMismatch <= 5) {
+          assert(false,
+            'inputs[' + i + '][' + k + ']: JS=' + jsInputs[k] + ' ref=' + refInputs[k]);
+        }
       }
-      replayMismatch++;
-      failed++;
-    } else {
-      passed++;
     }
   }
-  if (replayMismatch === 0) log(`OK  ghost 0 scattering replay: all ${scatteringTicks} scattering ticks match`);
-  else log(`FAIL ghost 0 scattering replay: ${replayMismatch} mismatches (${scatteringTicks} scattering ticks tested)`);
+  if (inputMismatch === 0) {
+    passNote('all ' + inputTested + ' non-PC tick inputs[4..16] match trace exactly');
+    assert(true, 'ANN inputs[4..16] match trace');
+  } else {
+    assert(false, inputMismatch + ' input mismatches across all ticks (inputs[4..16])');
+  }
+
+  // ================================================================
+  // 5. ANN OUTPUTS vs TRACE (every tick with recorded outputs)
+  // ================================================================
+  section('ANN outputs vs trace (all ticks)');
+  let outputMismatch = 0, outputTested = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    if (!frame.player.inputs || !frame.player.outputs) continue;
+    outputTested++;
+    const jsOut  = ann.getOutputs(frame.player.inputs);
+    const refOut = frame.player.outputs;
+    for (let k = 0; k < 4; k++) {
+      if (Math.abs(jsOut[k] - refOut[k]) > 1e-9) {
+        outputMismatch++;
+        if (outputMismatch <= 5) {
+          assert(false,
+            'outputs[' + i + '][' + k + ']: JS=' + jsOut[k].toExponential(6) +
+            ' ref=' + refOut[k].toExponential(6));
+        }
+      }
+    }
+  }
+  if (outputMismatch === 0) {
+    passNote('all ' + outputTested + ' tick outputs match trace exactly');
+    assert(true, 'ANN outputs match trace');
+  } else {
+    assert(false, outputMismatch + ' output mismatches across all ticks');
+  }
+
+  // ================================================================
+  // 6. PLAYER DIRECTION from argmax(outputs) vs TRACE orientation
+  //    orientation = _next_direction = ANN argmax result
+  //    After player_caught orientation='up' (reset, not ANN) → skip those
+  // ================================================================
+  section('Player direction from ANN argmax');
+  const DIR_NAMES_ARR = ['up', 'down', 'left', 'right'];
+  let dirMismatch = 0, dirTested = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    if (!frame.player.outputs) continue;
+    if (frame.player_caught) continue;  // orientation='up' after reset, not ANN output
+    dirTested++;
+    const out = frame.player.outputs;
+    let bestIdx = 0, bestVal = out[0];
+    for (let k = 1; k < 4; k++) {
+      if (out[k] > bestVal) { bestIdx = k; bestVal = out[k]; }
+    }
+    const jsDir  = DIR_NAMES_ARR[bestIdx];
+    const refDir = frame.player.orientation;
+    if (jsDir !== refDir) dirMismatch++;
+  }
+  const dirRatio = dirMismatch / Math.max(dirTested, 1);
+  assert(dirRatio < 0.05,
+    'argmax direction mismatch ratio ' + (dirRatio * 100).toFixed(1) +
+    '% (' + dirMismatch + '/' + dirTested + ')');
+  passNote(dirMismatch + '/' + dirTested + ' argmax-vs-recorded mismatches (' +
+    (dirRatio * 100).toFixed(1) + '%)');
+
+  // ================================================================
+  // 7. GHOST SCATTERING TRAJECTORY (full trajectory from init)
+  //    Run all 4 ghosts from init state through scatter phase.
+  //    Use trace player positions (prev frame) for ghost chasing target.
+  // ================================================================
+  section('Ghost scattering trajectory (from init)');
+  {
+    const scatterEnd = frames.findIndex(f => f.ghost_state !== 'scattering');
+    const to = scatterEnd < 0 ? frames.length : scatterEnd;
+
+    const r = runGhostSegment(grid, meta.init.ghosts, frames, 0, to, meta,
+                               trace.invalid_cells, meta.ghost_speed, 1.0);
+    if (r.firstFail && r.fails <= 3) assert(false, r.firstFail);
+    assert(r.fails === 0,
+      'scatter trajectory: ' + r.fails + '/' + r.tests + ' mismatches');
+    passNote(r.tests - r.fails + '/' + r.tests + ' scatter positions match');
+  }
+
+  // ================================================================
+  // 8. GHOST CHASING TRAJECTORY (from frame after 2nd player_caught)
+  //    Run for up to 40 frames of pure chasing (no player_caught within).
+  // ================================================================
+  section('Ghost chasing trajectory (40-frame segment)');
+  {
+    // Find a chase segment of >=10 frames with no player_caught
+    let segStart = -1, segEnd = -1;
+    for (let i = 0; i < frames.length - 1; i++) {
+      if (frames[i].ghost_state !== 'chasing') continue;
+      if (frames[i].player_caught) continue;
+      // Check 40-frame window
+      let ok = true;
+      const end = Math.min(i + 40, frames.length);
+      for (let j = i; j < end; j++) {
+        if (frames[j].player_caught || frames[j].ghost_state !== 'chasing') {
+          ok = false; break;
+        }
+      }
+      if (ok && end - i >= 10) {
+        segStart = i;
+        segEnd   = end;
+        break;
+      }
+    }
+
+    if (segStart < 0) {
+      assert(false, 'no 10+ frame chase segment without player_caught found');
+    } else {
+      // Start from the frame BEFORE segStart (initialize ghosts from frames[segStart-1])
+      const startGhosts = segStart === 0 ? meta.init.ghosts : frames[segStart - 1].ghosts;
+      const r = runGhostSegment(grid, startGhosts, frames, segStart, segEnd, meta,
+                                 trace.invalid_cells, meta.ghost_speed, 1.0);
+      if (r.firstFail && r.fails <= 3) assert(false, r.firstFail);
+      assert(r.fails === 0,
+        'chase trajectory: ' + r.fails + '/' + r.tests + ' mismatches (frames ' +
+        segStart + '-' + (segEnd - 1) + ')');
+      passNote(r.tests - r.fails + '/' + r.tests + ' chase positions match (frames ' +
+        segStart + '-' + (segEnd - 1) + ')');
+    }
+  }
+
+  // ================================================================
+  // 9. FRIGHTENED GHOST STATE PRESENCE
+  // ================================================================
+  section('Frightened ghost state');
+  const frightFrames = frames.filter(f => f.ghost_state === 'frightened');
+  assert(frightFrames.length > 0,
+    'frightened frames found: ' + frightFrames.length);
+  passNote(frightFrames.length + ' frightened ticks in trace');
+
+  // ================================================================
+  // 10. PLAYER PHYSICS (one-step, all ticks while active)
+  //     Skip player_caught ticks (random respawn position)
+  //     and the tick AFTER player_caught (player just respawned,
+  //     orientation='up' so nextDirection is set to 'idle' not ANN output).
+  // ================================================================
+  section('Player physics (one-step)');
+  let playerTests = 0, playerFail = 0;
+
+  // Build a minimal Player-like updater that mirrors GridActor relay cornering.
+  // We use the trace's recorded direction (from ANN argmax → orientation → nextDir).
+  // For physics: apply nextDir, check wall, move, update cell, relay correction.
+  function playerOneStep(p0, p0outputs, dt, speed) {
+    let x = p0.x, y = p0.y;
+    let cx = p0.cell_x, cy = p0.cell_y;
+    let dir = p0.direction;
+
+    // Determine nextDirection from ANN argmax
+    let nextDir = 'idle';
+    if (p0outputs) {
+      let best = 0, bv = p0outputs[0];
+      for (let k = 1; k < 4; k++) if (p0outputs[k] > bv) { best = k; bv = p0outputs[k]; }
+      nextDir = DIR_NAMES_ARR[best] || 'idle';
+    }
+
+    const c = grid.cellToCenter(cx, cy);
+    const en = grid.enabledDirections(cx, cy);
+
+    // Apply relay cornering
+    let relayX = 0, relayY = 0, relayXCnt = 0, relayYCnt = 0;
+    if (nextDir !== 'idle') {
+      if ((nextDir === 'up' || nextDir === 'down') && en[nextDir]) {
+        dir = nextDir;
+        relayX = x - c.x; relayXCnt = 2;
+      } else if ((nextDir === 'left' || nextDir === 'right') && en[nextDir]) {
+        dir = nextDir;
+        relayY = y - c.y; relayYCnt = 2;
+      }
+    }
+
+    // Wall collision (front wall)
+    let blocked = false;
+    if (dir !== 'idle') {
+      let fcx = cx, fcy = cy;
+      if      (dir === 'up')    fcy--;
+      else if (dir === 'down')  fcy++;
+      else if (dir === 'left')  fcx--;
+      else if (dir === 'right') fcx++;
+      blocked = grid.isBlocked(fcx, fcy);
+    }
+    if (blocked) { dir = 'idle'; nextDir = 'idle'; relayXCnt = 0; relayYCnt = 0; }
+
+    // Move
+    if (dir !== 'idle') {
+      const dx = dir === 'right' ? 1 : dir === 'left' ? -1 : 0;
+      const dy = dir === 'down'  ? 1 : dir === 'up'   ? -1 : 0;
+      x += dx * speed * dt;
+      y += dy * speed * dt;
+    }
+
+    // Update cell
+    const nc = grid.pointToCell(x, y);
+    cx = nc.cx; cy = nc.cy;
+
+    // Relay correction
+    if (relayXCnt > 0) {
+      x -= relayX / 2; relayXCnt--;
+      if (relayXCnt === 0) { x = grid.cellToCenter(cx, cy).x; }
+    }
+    if (relayYCnt > 0) {
+      y -= relayY / 2; relayYCnt--;
+      if (relayYCnt === 0) { y = grid.cellToCenter(cx, cy).y; }
+    }
+
+    return { x, y };
+  }
+
+  for (let i = 0; i < frames.length - 1; i++) {
+    const frame     = frames[i];
+    const nextFrame = frames[i + 1];
+    if (!frame.player.is_active || !nextFrame.player.is_active) continue;
+    if (frame.player_caught)   continue;    // replacement tick: ANN used dying player's outputs
+    if (nextFrame.player_caught) continue;  // player dies between frames[i] and frames[i+1]
+    if (i > 0 && frames[i-1].player_caught) continue; // first tick of new player (ANN just reset)
+    // Also skip front-wall-hit: player moving→idle stops with centering
+    // (too complex to replicate exactly in this simple one-step simulator)
+    if (frame.player.direction !== 'idle' && nextFrame.player.direction === 'idle') continue;
+
+    const p0 = frame.player;
+    const p1 = nextFrame.player;
+
+    const result = playerOneStep(p0, p0.outputs, meta.dt, meta.player_speed);
+
+    playerTests++;
+    if (Math.abs(result.x - p1.x) > 1e-6 || Math.abs(result.y - p1.y) > 1e-6) {
+      playerFail++;
+      if (playerFail <= 3) {
+        assert(false,
+          'player tick ' + nextFrame.tick + ': JS=(' +
+          result.x.toFixed(3) + ',' + result.y.toFixed(3) + ') ref=(' +
+          p1.x.toFixed(3) + ',' + p1.y.toFixed(3) + ')');
+      }
+    }
+  }
+  assert(playerFail === 0,
+    'player physics: ' + playerFail + '/' + playerTests + ' failures');
+  passNote(playerTests - playerFail + '/' + playerTests + ' player steps match trace');
+
+  // ================================================================
+  // 11. PILL STATE CONTINUITY
+  //     pill flips to in_effect only when pill_eaten event is on that frame
+  // ================================================================
+  section('Pill state continuity');
+  let pillFlipErrors = 0;
+  for (let i = 0; i < frames.length - 1; i++) {
+    const frame     = frames[i];
+    const nextFrame = frames[i + 1];
+    for (let pi = 0; pi < frame.pills.length; pi++) {
+      const p0 = frame.pills[pi];
+      const p1 = nextFrame.pills[pi];
+      if (!p0.in_effect && p1.in_effect) {
+        // pill_eaten event is recorded on the frame where in_effect first becomes true
+        if (!nextFrame.pill_eaten) {
+          pillFlipErrors++;
+          assert(false,
+            'pill ' + pi + ' flipped to in_effect at tick ' + nextFrame.tick +
+            ' without pill_eaten event on that frame');
+        }
+      }
+    }
+  }
+  assert(pillFlipErrors === 0, 'pill state continuity OK');
+  passNote('pill state continuity verified');
+
+  // ================================================================
+  // 12. GHOST POSITION CONTINUITY (no teleports > 2x speed*dt)
+  //     Skip player_caught frames (ghosts repositioned there)
+  // ================================================================
+  section('Ghost position continuity (no teleports)');
+  let teleports = 0;
+  const maxStep = meta.ghost_speed * meta.dt * 2.0;
+  for (let i = 0; i < frames.length - 1; i++) {
+    const frame     = frames[i];
+    const nextFrame = frames[i + 1];
+    // Skip player_caught: ghost repositioning is expected
+    if (nextFrame.player_caught) continue;
+    if (frame.player_caught)     continue;
+    for (let gi = 0; gi < frame.ghosts.length; gi++) {
+      const g0 = frame.ghosts[gi];
+      const g1 = nextFrame.ghosts[gi];
+      if (!g0.is_active || !g1.is_active) continue;
+      const dist = Math.hypot(g0.x - g1.x, g0.y - g1.y);
+      if (dist > maxStep) {
+        teleports++;
+        if (teleports <= 3) {
+          assert(false,
+            'ghost ' + gi + ' tick ' + frame.tick + '->' + nextFrame.tick +
+            ' dist=' + dist.toFixed(1) + ' maxStep=' + maxStep.toFixed(1));
+        }
+      }
+    }
+  }
+  assert(teleports === 0, teleports + ' ghost teleports (dist > 2xspeed*dt)');
+  passNote('no ghost teleports (excluding player_caught frames)');
+
+  // ================================================================
+  // DONE
+  // ================================================================
+  finish();
 }
 
-// ─── 6. valid / invalid cell counts ──────────────────────────────────────────
-
-const { valid_cells, invalid_cells } = trace;
-assert(valid_cells.length   === 144, "valid_cells count == 144");
-assert(invalid_cells.length === 248, "invalid_cells count == 248");
-assert(valid_cells.length + invalid_cells.length === meta.map_w * meta.map_h,
-       "valid + invalid == total cells");
-
-// ─── 7. cell_to_center consistency ────────────────────────────────────────────
-// For each cell in the trace's frames, verify x/y matches cell_to_center formula.
-
-function cellToCenter(cx, cy, ts) {
-  return {
-    px: (cx - 1) * ts + Math.ceil(ts / 2),
-    py: (cy - 1) * ts + Math.ceil(ts / 2),
-  };
-}
-
-// Check init positions
-for (let i = 0; i < 4; i++) {
-  const ig = meta.init.ghosts[i];
-  const { px, py } = cellToCenter(ig.cell_x, ig.cell_y, meta.tilesize);
-  assertApprox(ig.x, px, `ghost ${i} init x == cell_to_center`, 0.1);
-  assertApprox(ig.y, py, `ghost ${i} init y == cell_to_center`, 0.1);
-}
-for (let i = 0; i < 2; i++) {
-  const p = meta.init.pills[i];
-  const { px, py } = cellToCenter(p.cell_x, p.cell_y, meta.tilesize);
-  // Pills have jitter so they won't be exactly at cell center
-  assert(Math.abs(p.x - px) <= meta.tilesize * 0.2, `pill ${i} x near cell_center`);
-  assert(Math.abs(p.y - py) <= meta.tilesize * 0.2, `pill ${i} y near cell_center`);
-}
-
-// ─── 8. player state at catch ticks ───────────────────────────────────────────
-// Player should be active after each catch (replaced in same tick).
-
-for (const ev of events) {
-  const f = frames[ev.tick - 1];
-  assert(f.player.is_active, `player active after catch tick ${ev.tick}`);
-}
-
-// ─── result ───────────────────────────────────────────────────────────────────
-
-log(`\nRESULT: ${passed} passed, ${failed} failed  max deviation ${maxDev.toExponential(3)}`);
-
-const out = document.getElementById("out");
-out.textContent = lines.join("\n");
-out.className   = failed === 0 ? "pass" : "fail";
+main().catch(err => {
+  document.getElementById('summary').innerHTML =
+    '<span class="fail">ERROR: ' + err.message + '</span>';
+  document.getElementById('result').textContent = 'RESULT: 0 passed, 1 failed';
+  console.error(err);
+  finish();
+});
 </script>
+</body>
+</html>

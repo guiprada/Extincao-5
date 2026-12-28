@@ -80,14 +80,11 @@ qpd.fonts.load(qpd.files.fonts_conf)
 -- ============================================================
 -- Step 3: Config overrides
 --   - seed=42 for reproducibility
---   - nb4 ANN mode (12 inputs) to match the fixture genome
+--   - nb4_flat ANN mode (17 inputs) to match the fixture genome
 --   - huge random_init so replacement always uses reset() path
---     (fixed 5 draws per player-caught, 8 per ghost-eaten)
 -- ============================================================
 _BATCH_SEED = 42
 _BATCH_CONF = {
-    autoplayer_ann_mode                    = "nb4",
-    autoplayer_ann_layers                  = "{{count = 12, activation_function_name = 'identity'}, {activation_function_name = 'relu'}, {count = 4, activation_function_name = 'identity'}}",
     autoplayer_initial_random_population_size = 999999,
     ghost_initial_random_population_size   = 999999,
     headless                               = true,
@@ -193,7 +190,7 @@ extinction._run_dir = nil  -- suppress checkpoint saves mid-run
 -- ============================================================
 -- Step 6: Inject fixture genome
 -- ============================================================
-local genome_path = "web/extinction/fixtures/nb4_lifetime/genome.json"
+local genome_path = "web/extinction/fixtures/nb4_flat_seed42/genome.json"
 local gf = assert(io.open(genome_path, "r"), "cannot open " .. genome_path)
 local genome_data = decode_json(gf:read("*a"))
 gf:close()
@@ -214,6 +211,17 @@ AutoPlayer_NEAT.reset = function(self, reset_table)
     local rt = reset_table or {}
     rt.ann = fixture_ann
     orig_ap_reset(self, rt)
+end
+
+-- Hook ann:get_outputs to capture inputs/outputs each tick.
+local last_ann_inputs  = nil
+local last_ann_outputs = nil
+local orig_get_outputs = fixture_ann.get_outputs
+fixture_ann.get_outputs = function(self, inputs)
+    last_ann_inputs = inputs
+    local out = orig_get_outputs(self, inputs)
+    last_ann_outputs = out
+    return out
 end
 
 -- ============================================================
@@ -246,6 +254,8 @@ local function snap_player(p)
         direction   = p._direction,
         orientation = p._orientation,
         is_active   = p._is_active,
+        inputs      = last_ann_inputs,
+        outputs     = last_ann_outputs,
     }
 end
 
@@ -281,9 +291,10 @@ local init_snap = snap_all()
 
 -- ============================================================
 -- Step 8: Run game loop
+-- Stop when all 6 event types are seen, up to MAX_TICKS.
 -- ============================================================
-local MAX_TICKS  = 10000
-local N_CAUGHT   = 5
+local MAX_TICKS  = 50000
+local N_CAUGHT   = 5  -- also keep a minimum so test has catches to assert
 
 local dt = gs.max_dt
 local frames = {}
@@ -350,13 +361,21 @@ for tick = 1, MAX_TICKS do
         prev_pill_in_effect[i] = p._in_effect
     end
 
+    -- track ghost_state occurrences for stop check
+    if snap.ghost_state == "chasing"   then n_chasing   = (n_chasing   or 0) + 1 end
+    if snap.ghost_state == "frightened" then n_frightened = (n_frightened or 0) + 1 end
+
     frames[#frames+1] = snap
 
-    if n_caught >= N_CAUGHT then break end
+    -- Stop when all 6 event types have been seen at least once
+    local all_seen = (n_caught >= 1 and n_ghost_eaten >= 1 and n_pill_eaten >= 1
+                      and (n_chasing or 0) >= 1 and (n_frightened or 0) >= 1)
+    -- Also stop after N_CAUGHT catches to keep traces manageable
+    if all_seen and n_caught >= N_CAUGHT then break end
 end
 
-io.stderr:write(string.format("[export] ticks=%d  player_caught=%d  ghost_eaten=%d  pill_eaten=%d  draws=%d  init_draws=%d\n",
-    #frames, n_caught, n_ghost_eaten, n_pill_eaten, #all_draws, init_random_count))
+io.stderr:write(string.format("[export] ticks=%d  player_caught=%d  ghost_eaten=%d  pill_eaten=%d  chasing_ticks=%d  frightened_ticks=%d  draws=%d  init_draws=%d\n",
+    #frames, n_caught, n_ghost_eaten, n_pill_eaten, n_chasing or 0, n_frightened or 0, #all_draws, init_random_count))
 
 -- ============================================================
 -- Step 9: Collect grid metadata
@@ -425,10 +444,21 @@ local function enc_ghost_snap(g)
 end
 
 local function enc_player_snap(p)
-    return string.format(
-        '{"x":%s,"y":%s,"cell_x":%d,"cell_y":%d,"direction":"%s","orientation":"%s","is_active":%s}',
+    local base = string.format(
+        '{"x":%s,"y":%s,"cell_x":%d,"cell_y":%d,"direction":"%s","orientation":"%s","is_active":%s',
         enc_number(p.x), enc_number(p.y), p.cell_x, p.cell_y, p.direction,
         p.orientation or "up", enc_bool(p.is_active))
+    if p.inputs then
+        local iparts = {}
+        for _, v in ipairs(p.inputs) do iparts[#iparts+1] = enc_number(v) end
+        base = base .. ',"inputs":[' .. table.concat(iparts, ",") .. ']'
+    end
+    if p.outputs then
+        local oparts = {}
+        for _, v in ipairs(p.outputs) do oparts[#oparts+1] = enc_number(v) end
+        base = base .. ',"outputs":[' .. table.concat(oparts, ",") .. ']'
+    end
+    return base .. '}'
 end
 
 local function enc_pill_snap(p)
@@ -483,6 +513,10 @@ fh:write(string.format('    "ghost_chase_time":%s,\n', enc_number(gs.ghost_chase
 fh:write(string.format('    "pill_effect_time":%s,\n', enc_number(gs.pill_effect_time)))
 fh:write(string.format('    "init_random_count":%d,\n', init_random_count))
 fh:write(string.format('    "n_ticks":%d,\n', #frames))
+fh:write(string.format('    "n_player_caught":%d,\n', n_caught))
+fh:write(string.format('    "n_ghost_eaten":%d,\n', n_ghost_eaten))
+fh:write(string.format('    "n_pill_eaten":%d,\n', n_pill_eaten))
+fh:write(string.format('    "search_path_length":%d,\n', gs.game_conf.autoplayer_search_path_length))
 fh:write(string.format('    "map_w":%d,\n', map_w))
 fh:write(string.format('    "map_h":%d,\n', map_h))
 

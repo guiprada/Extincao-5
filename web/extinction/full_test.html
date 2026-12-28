@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Extincao-5 — full trace test</title>
+<style>
+  body { font: 13px/1.6 monospace; background: #111; color: #ccc; padding: 1rem; }
+  .pass { color: #4c8; }
+  .fail { color: #f64; }
+  #out  { white-space: pre; }
+</style>
+<div id="out">running…</div>
+<script type="module">
+import { Ghost } from "./ghost.js";
+
+// ─── helpers ──────────────────────────────────────────────────────────────────
+
+let passed = 0, failed = 0, maxDev = 0;
+
+function assert(cond, label) {
+  if (cond) { passed++; }
+  else       { failed++; log(`FAIL ${label}`); }
+}
+
+function approxEq(a, b, eps = 1e-9) {
+  const dev = Math.abs(a - b);
+  if (dev > maxDev) maxDev = dev;
+  return dev <= eps;
+}
+
+function assertApprox(a, b, label, eps = 1e-9) {
+  assert(approxEq(a, b, eps), label);
+}
+
+const lines = [];
+function log(s) { lines.push(s); }
+
+// ─── load trace ───────────────────────────────────────────────────────────────
+
+const r = await fetch("fixtures/full_trace/trace.json");
+const trace = await r.json();
+const { meta, grid, frames, events, random_draws } = trace;
+
+log(`=== full_test: ${meta.n_ticks} ticks, ${random_draws.length} draws ===\n`);
+
+// ─── 1. meta sanity ───────────────────────────────────────────────────────────
+
+assert(meta.map_w === 28,  "map_w == 28");
+assert(meta.map_h === 14,  "map_h == 14");
+assert(meta.tilesize === 28, "tilesize == 28");
+assert(grid.length === meta.map_h, "grid rows == map_h");
+assert(grid[0].length === meta.map_w, "grid cols == map_w");
+assert(meta.n_ticks === frames.length, "n_ticks == frames.length");
+assert(meta.init_random_count === 262, "init_random_count == 262");
+assert(random_draws.length === 287, "total draws == 287");
+assert(events.length === 5, "5 player_caught events");
+
+// ─── 2. event ticks ──────────────────────────────────────────────────────────
+
+const catchTicks = events.map(e => e.tick);
+assert(catchTicks[0] === 18,  "1st catch tick == 18");
+assert(catchTicks[1] === 54,  "2nd catch tick == 54");
+assert(catchTicks[2] === 73,  "3rd catch tick == 73");
+assert(catchTicks[3] === 126, "4th catch tick == 126");
+assert(catchTicks[4] === 142, "5th catch tick == 142");
+
+// ─── 3. draw counts per catch ─────────────────────────────────────────────────
+// Each player_caught uses exactly 5 draws (4 ghost repositions + 1 player pos)
+
+for (let i = 0; i < events.length; i++) {
+  const ev  = events[i];
+  const f   = frames[ev.tick - 1];         // tick is 1-based, frames is 0-based
+  const nDraws = f.draw_end - f.draw_start + 1;
+  assert(nDraws === 5, `catch ${i+1} at tick ${ev.tick}: 5 draws`);
+}
+
+// Non-catch ticks (no pill, no frightened) should have 0 draws
+let zeroDrawTicks = 0;
+for (const f of frames) {
+  if (!f.player_caught && !f.ghost_eaten && !f.pill_eaten) {
+    const n = f.draw_end - f.draw_start + 1;
+    // draw_end < draw_start means no draws (empty range stored as draw_start > draw_end)
+    if (f.draw_start > f.draw_end) zeroDrawTicks++;
+  }
+}
+assert(zeroDrawTicks > 100, `>100 zero-draw ticks (found ${zeroDrawTicks})`);
+
+// ─── 4. ghost position continuity ─────────────────────────────────────────────
+// Between player_caught events, ghost positions move smoothly (no teleport).
+// Max distance per tick = speed * dt * 2 (slack for accumulated float drift).
+
+const { ghost_speed, dt } = meta;
+const maxStepPx = ghost_speed * dt * 1.5;  // generous tolerance
+
+const catchSet = new Set(catchTicks);
+
+for (let i = 1; i < frames.length; i++) {
+  if (catchSet.has(i + 1)) continue;  // skip ticks right after a catch (ghost repositioned)
+  const prev = frames[i - 1];
+  const curr = frames[i];
+  for (let g = 0; g < 4; g++) {
+    const pg = prev.ghosts[g], cg = curr.ghosts[g];
+    if (!pg.is_active || !cg.is_active) continue;
+    const dist = Math.hypot(cg.x - pg.x, cg.y - pg.y);
+    assert(dist <= maxStepPx,
+      `ghost ${g} no-teleport tick ${i+1}: dist=${dist.toFixed(2)} <= ${maxStepPx.toFixed(2)}`);
+  }
+}
+
+// ─── 5. Ghost scattering replay (pure physics, no random) ─────────────────────
+// Ghost 0 starts scattering; at tick 18 (first catch) state switches to chasing
+// and never returns to scattering in this trace (5 catches keep resetting the
+// chase timer).  We test scattering ticks only; for chasing / catch ticks we sync
+// the JS ghost directly to the trace so it stays on track.
+
+{
+  const initG = meta.init.ghosts[0];
+  const homeCell = meta.ghost_homes[initG.home - 1];  // 1-indexed
+
+  const ghost = new Ghost({
+    grid:     grid,
+    home:     { x: homeCell[0], y: homeCell[1] },
+    tryOrder: initG.try_order,
+    tilesize: meta.tilesize,
+  });
+  ghost.reset(initG.cell_x, initG.cell_y, initG.direction);
+
+  const EPS_POS = 1e-6;
+  let replayMismatch = 0;
+  let scatteringTicks = 0;
+
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    const tg = frame.ghosts[0];
+
+    if (catchSet.has(i + 1) || frame.ghost_state !== 'scattering') {
+      // Catch tick or chasing mode — sync JS ghost to trace position, don't compare
+      ghost.reset(tg.cell_x, tg.cell_y, tg.direction);
+      continue;
+    }
+
+    ghost.update(meta.dt, meta.ghost_speed);
+    scatteringTicks++;
+    const dx = Math.abs(ghost.x  - tg.x);
+    const dy = Math.abs(ghost.y  - tg.y);
+    if (dx > EPS_POS || dy > EPS_POS) {
+      if (replayMismatch < 3) {
+        log(`FAIL ghost0 tick ${i+1}: JS=(${ghost.x.toFixed(4)},${ghost.y.toFixed(4)}) trace=(${tg.x.toFixed(4)},${tg.y.toFixed(4)})`);
+      }
+      replayMismatch++;
+      failed++;
+    } else {
+      passed++;
+    }
+  }
+  if (replayMismatch === 0) log(`OK  ghost 0 scattering replay: all ${scatteringTicks} scattering ticks match`);
+  else log(`FAIL ghost 0 scattering replay: ${replayMismatch} mismatches (${scatteringTicks} scattering ticks tested)`);
+}
+
+// ─── 6. valid / invalid cell counts ──────────────────────────────────────────
+
+const { valid_cells, invalid_cells } = trace;
+assert(valid_cells.length   === 144, "valid_cells count == 144");
+assert(invalid_cells.length === 248, "invalid_cells count == 248");
+assert(valid_cells.length + invalid_cells.length === meta.map_w * meta.map_h,
+       "valid + invalid == total cells");
+
+// ─── 7. cell_to_center consistency ────────────────────────────────────────────
+// For each cell in the trace's frames, verify x/y matches cell_to_center formula.
+
+function cellToCenter(cx, cy, ts) {
+  return {
+    px: (cx - 1) * ts + Math.ceil(ts / 2),
+    py: (cy - 1) * ts + Math.ceil(ts / 2),
+  };
+}
+
+// Check init positions
+for (let i = 0; i < 4; i++) {
+  const ig = meta.init.ghosts[i];
+  const { px, py } = cellToCenter(ig.cell_x, ig.cell_y, meta.tilesize);
+  assertApprox(ig.x, px, `ghost ${i} init x == cell_to_center`, 0.1);
+  assertApprox(ig.y, py, `ghost ${i} init y == cell_to_center`, 0.1);
+}
+for (let i = 0; i < 2; i++) {
+  const p = meta.init.pills[i];
+  const { px, py } = cellToCenter(p.cell_x, p.cell_y, meta.tilesize);
+  // Pills have jitter so they won't be exactly at cell center
+  assert(Math.abs(p.x - px) <= meta.tilesize * 0.2, `pill ${i} x near cell_center`);
+  assert(Math.abs(p.y - py) <= meta.tilesize * 0.2, `pill ${i} y near cell_center`);
+}
+
+// ─── 8. player state at catch ticks ───────────────────────────────────────────
+// Player should be active after each catch (replaced in same tick).
+
+for (const ev of events) {
+  const f = frames[ev.tick - 1];
+  assert(f.player.is_active, `player active after catch tick ${ev.tick}`);
+}
+
+// ─── result ───────────────────────────────────────────────────────────────────
+
+log(`\nRESULT: ${passed} passed, ${failed} failed  max deviation ${maxDev.toExponential(3)}`);
+
+const out = document.getElementById("out");
+out.textContent = lines.join("\n");
+out.className   = failed === 0 ? "pass" : "fail";
+</script>

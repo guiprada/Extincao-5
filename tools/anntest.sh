@@ -21,7 +21,12 @@ PAGE="${1:-test.html}"
 # Floor on the assertion count, so a suite that silently SHRINKS is a failure
 # rather than a green run. Raise it when fixtures are added; never lower it to
 # make a run pass.
-MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-${2:-1650}}"  # default 1650 for test.html
+case "$PAGE" in
+  ghost_test.html) _DEFAULT_FLOOR=3013 ;;
+  full_test.html)  _DEFAULT_FLOOR=601  ;;
+  *)               _DEFAULT_FLOOR=1650 ;;
+esac
+MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-${2:-$_DEFAULT_FLOOR}}"
 
 BIN="${EXT5_HEADLESS_SHELL:-/home/guiprada/.local/opt/portal-webtest/chrome-headless-shell-linux64/chrome-headless-shell}"
 [ -x "$BIN" ] || { echo "no headless browser at $BIN" >&2

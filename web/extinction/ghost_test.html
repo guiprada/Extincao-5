@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>ghost.js vs Lua — ghost trace test</title>
+<style>
+  body { font: 13px/1.5 monospace; margin: 2rem; max-width: 60rem; }
+  .pass { color: #176a3a; }
+  .fail { color: #b3261e; font-weight: bold; }
+  h1 { font-size: 1.1rem; }
+  pre { background: #f4f4f4; padding: .75rem; overflow-x: auto; }
+</style>
+<h1>ghost.js vs Lua — ghost trace test</h1>
+<div id="out">running…</div>
+
+<script type="module">
+// The contract: replaying the Lua-generated trace through a fresh Ghost built
+// from trace.json's init params must reproduce every recorded frame exactly.
+// IEEE 754 operations are identical between LuaJIT and V8 for this sequence,
+// so max deviation must be 0.
+
+const EPSILON = 0;  // exact match required; non-zero means a logic divergence
+
+const results = [];
+let maxDeviation = 0;
+
+function ok(cond, label, detail) {
+  results.push({ pass: !!cond, label, detail: detail || "" });
+}
+
+function exact(actual, expected, label) {
+  if (typeof actual !== "number" || !isFinite(actual)) {
+    ok(false, label, `not a finite number: ${actual}`);
+    return;
+  }
+  const d = Math.abs(actual - expected);
+  if (d > maxDeviation) maxDeviation = d;
+  ok(d <= EPSILON, label,
+     d <= EPSILON ? "" : `expected ${expected}, got ${actual}, |delta| = ${d}`);
+}
+
+async function main() {
+  let Ghost;
+  try {
+    ({ Ghost } = await import("./ghost.js"));
+    ok(typeof Ghost === "function", "ghost.js exports Ghost class");
+    if (typeof Ghost !== "function") return;
+  } catch (e) {
+    ok(false, "ghost.js imports", String(e));
+    return;
+  }
+
+  let trace;
+  try {
+    const r = await fetch("fixtures/ghost_trace/trace.json");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    trace = await r.json();
+    ok(true, `trace loaded — ${trace.meta.n_ticks} ticks, grid ${trace.grid.length}×${trace.grid[0].length}`);
+  } catch (e) {
+    ok(false, "fixtures/ghost_trace/trace.json loads", String(e));
+    return;
+  }
+
+  const m = trace.meta;
+  ok(m.tilesize === 20,   `tilesize is 20`,       `got ${m.tilesize}`);
+  ok(typeof m.dt === "number" && m.dt > 0,  `dt is positive`, `got ${m.dt}`);
+  ok(typeof m.speed === "number" && m.speed > 0, `speed is positive`, `got ${m.speed}`);
+  ok(Array.isArray(trace.frames) && trace.frames.length === m.n_ticks,
+     `frames array has ${m.n_ticks} entries`, `got ${trace.frames && trace.frames.length}`);
+
+  // Build ghost from trace init params
+  const init = m.init;
+  let ghost;
+  try {
+    ghost = new Ghost({
+      grid:      trace.grid,
+      home:      { x: init.home_x, y: init.home_y },
+      tryOrder:  init.try_order,
+      tilesize:  m.tilesize,
+    });
+    ghost.reset(init.cell_x, init.cell_y, init.direction);
+    ok(true, "Ghost constructed and reset");
+  } catch (e) {
+    ok(false, "Ghost construction", String(e));
+    return;
+  }
+
+  // Verify initial state matches trace init
+  exact(ghost.x,       init.x,       "init x");
+  exact(ghost.y,       init.y,       "init y");
+  ok(ghost.cellX === init.cell_x,    "init cell_x", `got ${ghost.cellX}`);
+  ok(ghost.cellY === init.cell_y,    "init cell_y", `got ${ghost.cellY}`);
+  ok(ghost.direction === init.direction, "init direction", `got ${ghost.direction}`);
+
+  // Replay 600 ticks against golden trace
+  let bad = 0;
+  for (let t = 0; t < trace.frames.length; t++) {
+    ghost.update(m.dt, m.speed);
+    const f = trace.frames[t];
+    const before = results.length;
+    exact(ghost.x,     f.x,       `tick ${t+1} x`);
+    exact(ghost.y,     f.y,       `tick ${t+1} y`);
+    ok(ghost.cellX === f.cell_x,  `tick ${t+1} cell_x`, `got ${ghost.cellX}`);
+    ok(ghost.cellY === f.cell_y,  `tick ${t+1} cell_y`, `got ${ghost.cellY}`);
+    ok(ghost.direction === f.direction, `tick ${t+1} direction`, `got ${ghost.direction}`);
+    if (results.slice(before).some(r => !r.pass)) bad++;
+  }
+  ok(bad === 0, `all ${trace.frames.length} ticks match Lua reference`, `${bad} tick(s) differ`);
+}
+
+main().catch(e => ok(false, "test harness", String(e))).finally(() => {
+  const failed = results.filter(r => !r.pass);
+  const lines = results.map(r =>
+    `<div class="${r.pass ? "pass" : "fail"}">${r.pass ? "PASS" : "FAIL"} ${r.label}${r.detail ? "  —  " + r.detail : ""}</div>`
+  );
+  const summary = failed.length === 0
+    ? `<div class="pass">ALL TESTS PASSED (${results.length} assertions, max deviation ${maxDeviation})</div>`
+    : `<div class="fail">TESTS FAILED: ${failed.length} of ${results.length} assertions</div>`;
+  document.getElementById("out").innerHTML =
+    `<pre>RESULT: ${results.length - failed.length} passed, ${failed.length} failed</pre>` +
+    summary + "<hr>" + lines.join("\n");
+});
+</script>

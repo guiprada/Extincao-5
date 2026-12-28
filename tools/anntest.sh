@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.." || exit 1
 # Floor on the assertion count, so a suite that silently SHRINKS is a failure
 # rather than a green run. Raise it when fixtures are added; never lower it to
 # make a run pass.
-MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-488}"   # synthetic only; raise to 1650 when b1/nb4 arrive
+MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-1650}"  # 3 fixtures x (outputs + every neuron activation)
 
 BIN="${EXT5_HEADLESS_SHELL:-/home/guiprada/.local/opt/portal-webtest/chrome-headless-shell-linux64/chrome-headless-shell}"
 [ -x "$BIN" ] || { echo "no headless browser at $BIN" >&2

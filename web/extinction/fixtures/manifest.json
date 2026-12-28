@@ -1,1 +1,7 @@
-{"fixtures": ["synthetic"]}
+{
+  "fixtures": [
+    "b1_lifetime",
+    "nb4_lifetime",
+    "synthetic"
+  ]
+}

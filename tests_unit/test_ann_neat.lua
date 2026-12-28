@@ -26,12 +26,6 @@ local function make_ann(n_in, n_out, fully_connected)
 		"tanh", nil)
 end
 
-local function link_ids(g)
-	local ids = {}
-	for _, lk in ipairs(g._links) do ids[lk:get_id()] = true end
-	return ids
-end
-
 -- ---- ANN construction ----
 
 local ann = make_ann(3, 2, true)
@@ -61,59 +55,85 @@ for i = 1, #outputs do
 	t:ok(type(outputs[i]) == "number", "get_outputs: output[" .. i .. "] is a number")
 end
 
--- ---- add_link: forward links must connect distinct neurons ----
--- Before the fix, selected_output_neuron was set from input_neuron_index on the
--- forward branch, so every new non-recurrent link had the same input and output.
+-- ---- add_link: no self-loops on non-loopback calls ----
+-- ⛔ The previous version of this check filtered to `not link:is_recurrent()`.
+-- A self-loop has input == output, so is_link_recurrent() returns TRUE for it, and
+-- every self-loop was therefore excluded from the count -- it counted self-loops only
+-- among links that cannot be self-loops.  MEASURED 2026-12-23: it reported 0 and
+-- PASSED against code where 133 of 133 created links were self-loops.
+-- It also needs hidden neurons.  On a fully-connected 3-in/2-out genome nearly every
+-- legal forward pair already exists, so add_link has almost nothing it may add and a
+-- "genome grew" assertion passes without exercising the selection at all.
+
+local function link_ids(g)
+	local s = {}
+	for i = 1, #g._links do s[g._links[i]:get_id()] = g._links[i] end
+	return s
+end
 
 local ann2    = make_ann(3, 2, true)
 local genome2 = ann2:get_genome()
-for _ = 1, 4 do genome2:add_neuron() end   -- create legal forward pairs
+for _ = 1, 4 do genome2:add_neuron() end   -- make room: hidden neurons create legal pairs
+
 local before2 = link_ids(genome2)
-for _ = 1, 30 do genome2:add_link(0) end   -- chance_loopback = 0
-
-local new2 = {}
-for _, lk in ipairs(genome2._links) do
-	if not before2[lk:get_id()] then new2[#new2+1] = lk end
+for _ = 1, 30 do
+	genome2:add_link(0)  -- chance_loopback = 0, so no loopbacks requested
 end
 
-t:ok(#new2 > 0,
-	"add_link(forward): at least one new link added after 30 calls  (got " .. #new2 .. ")")
-
-local self_loops2 = 0
-for _, lk in ipairs(new2) do
-	if lk:get_input_neuron():get_id() == lk:get_output_neuron():get_id() then
-		self_loops2 = self_loops2 + 1
-	end
-end
-t:eq(self_loops2, 0,
-	"add_link(forward): none of the new links are self-loops  (got " .. self_loops2 .. ")")
-
--- ---- add_link: loopback creates self-links ----
--- Before the fix, the loopback branch passed :get_id() numbers as neuron objects
--- to get_link_innovation_id() — it crashed or returned nil, so no link was added.
-
-local ann3    = make_ann(2, 2, true)
-local genome3 = ann3:get_genome()
-for _ = 1, 3 do genome3:add_neuron() end   -- create loopback candidates
-local before3 = link_ids(genome3)
-for _ = 1, 20 do genome3:add_link(1) end   -- chance_loopback = 1
-
-local loopbacks3 = 0
-for _, lk in ipairs(genome3._links) do
-	if not before3[lk:get_id()] then
-		if lk:get_input_neuron():get_id() == lk:get_output_neuron():get_id() then
-			loopbacks3 = loopbacks3 + 1
+local created2, self_loops = 0, 0
+for id, link in pairs(link_ids(genome2)) do
+	if not before2[id] then
+		created2 = created2 + 1
+		if link:get_input_neuron():get_id() == link:get_output_neuron():get_id() then
+			self_loops = self_loops + 1
 		end
 	end
 end
-t:ok(loopbacks3 > 0,
-	"add_link(loopback): at least one new self-link after 20 calls  (got " .. loopbacks3 .. ")")
+
+t:ok(created2 > 0,
+	"add_link: a non-loopback call actually creates links  (created=" .. created2 .. ")")
+t:eq(self_loops, 0,
+	"add_link: NO created link is a self-loop  (created=" .. created2
+	.. " self_loops=" .. self_loops .. ")")
+
+-- ---- add_link loopback: actually creates a loopback ----
+-- ⛔ The previous check only asserted "does not crash".  It passed because the branch
+-- was UNREACHABLE: the condition required is_loopback() to be TRUE before it would make
+-- a loopback, so the body -- including the :get_id() crash it was written to catch --
+-- never ran.  MEASURED 2026-12-22: 0 links added in 200 seeds.  "Does not crash" is
+-- green for a feature that does nothing at all.
+
+local ann3    = make_ann(2, 2, true)
+local genome3 = ann3:get_genome()
+for _ = 1, 3 do genome3:add_neuron() end   -- a loopback needs a non-input, non-bias neuron
+local before3 = link_ids(genome3)
+
+local ok, err = pcall(function()
+	for _ = 1, 20 do
+		genome3:add_link(1)  -- chance_loopback = 1, always request loopback
+	end
+end)
+t:ok(ok, "add_link loopback: does not crash  " .. (ok and "" or ("error: " .. tostring(err))))
+
+local loops3 = 0
+for id, link in pairs(link_ids(genome3)) do
+	if not before3[id] and link:get_input_neuron():get_id() == link:get_output_neuron():get_id() then
+		loops3 = loops3 + 1
+	end
+end
+t:ok(loops3 > 0,
+	"add_link loopback: at least one real loopback was created  (got " .. loops3 .. ")")
 
 -- ---- add_neuron: neuron count strictly increases ----
 -- Use a fully-connected 2-in/1-out genome: every link qualifies (enabled,
 -- non-recurrent, non-bias input), so add_neuron MUST succeed on every call.
--- A non-decreasing assertion passes even if add_neuron does nothing at all;
--- assert strict increase so a no-op implementation goes red.
+--
+-- Assert the EXACT count, not merely an increase.  "> before" is satisfied by
+-- any growth at all, so it cannot tell 5 successful calls from 4 successes and
+-- one silent no-op -- and since the first call on a fresh genome can never
+-- miss, that assertion could never fail.  It was green through a real defect:
+-- once set_enabled(false) started working, 5 calls produced only 4 neurons in
+-- 77 of 3000 seeds, and "> before" reported PASS for every one of them.
 
 local ann4    = make_ann(2, 1, true)
 local genome4 = ann4:get_genome()
@@ -121,9 +141,9 @@ local neurons_before = #genome4._neurons
 
 for _ = 1, 5 do genome4:add_neuron() end
 
-t:ok(#genome4._neurons > neurons_before,
-	string.format("add_neuron: neuron count strictly increased (before=%d after=%d)",
-		neurons_before, #genome4._neurons))
+t:ok(#genome4._neurons - neurons_before == 5,
+	string.format("add_neuron: 5 calls added exactly 5 neurons (before=%d after=%d, added=%d)",
+		neurons_before, #genome4._neurons, #genome4._neurons - neurons_before))
 
 -- add_neuron must also work from a minimal 1-link genome (the small-genome
 -- branch with n_links=1 previously computed random(1,0) -- an inverted range).
@@ -131,9 +151,42 @@ local ann4b    = make_ann(1, 1, true)  -- 1 input, 1 output, fully connected = 1
 local genome4b = ann4b:get_genome()
 local neurons_before_b = #genome4b._neurons
 genome4b:add_neuron()
-t:ok(#genome4b._neurons > neurons_before_b,
-	string.format("add_neuron: succeeds on 1-link genome (before=%d after=%d)",
+t:ok(#genome4b._neurons - neurons_before_b == 1,
+	string.format("add_neuron: 1 call added exactly 1 neuron on a 1-link genome (before=%d after=%d)",
 		neurons_before_b, #genome4b._neurons))
+
+-- ⛔ The two checks above cannot reliably go RED.  On a fully-connected 2-in/1-out
+-- genome every call has a splittable link, so they pass at many seeds even against the
+-- defective add_neuron -- the qpd session found the 5-call check passing at seed 12345.
+-- This is the real gate: 50 genomes x 20 calls must each yield exactly 20 hidden neurons
+-- AND 20 disabled links.  MEASURED: red on every one of 200 seeds against the pre-fix
+-- add_neuron; green for seeds 1-1000 against the fix.  Design credit: the qpd session.
+math.randomseed(20261223)   -- qpd/random.lua seeds from os.time(); pin it so this is reproducible
+
+local function count_hidden(g)
+	local n = 0
+	for i = 1, #g._neurons do
+		if g._neurons[i]:get_neuron_type() == "hidden" then n = n + 1 end
+	end
+	return n
+end
+
+local function count_disabled(g)
+	local n = 0
+	for i = 1, #g._links do
+		if not g._links[i]:is_enabled() then n = n + 1 end
+	end
+	return n
+end
+
+local short = 0
+for _ = 1, 50 do
+	local g = make_ann(2, 1, true):get_genome()
+	for _ = 1, 20 do g:add_neuron() end
+	if count_hidden(g) ~= 20 or count_disabled(g) ~= 20 then short = short + 1 end
+end
+t:eq(short, 0,
+	"add_neuron: 50 genomes x 20 calls each get exactly 20 splits  (genomes short = " .. short .. ")")
 
 -- ---- layer sort stability: # unchanged after sort ----
 -- Defensive invariant from the observed LuaJIT sort corruption bug.
@@ -209,28 +262,5 @@ t:eq(ann_rt:get_genome()._links[1]:is_enabled(), false,
 	"from_data: a disabled link stays disabled")
 t:eq(ann_rt:get_outputs({3.0})[1], 0,
 	"from_data: the forward pass ignores a disabled link  (6 means it was resurrected)")
-
--- ---- add_neuron gate: split-count invariant across 50 seeds ----
--- Each add_neuron call must disable exactly one link and add exactly one hidden
--- neuron. We call it 20 times on 50 independent genomes and count failures.
-
-math.randomseed(20261223)
-local bad_hidden   = 0
-local bad_disabled = 0
-for _ = 1, 50 do
-	local g = make_ann(2, 1, true):get_genome()
-	for _ = 1, 20 do g:add_neuron() end
-	local hidden, disabled = 0, 0
-	for _, ng in ipairs(g._neurons) do
-		if ng:get_neuron_type() == "hidden" then hidden = hidden + 1 end
-	end
-	for _, lg in ipairs(g._links) do
-		if not lg:is_enabled() then disabled = disabled + 1 end
-	end
-	if hidden   ~= 20 then bad_hidden   = bad_hidden   + 1 end
-	if disabled ~= 20 then bad_disabled = bad_disabled + 1 end
-end
-t:eq(bad_hidden,   0, "add_neuron gate: all 50 genomes have exactly 20 hidden neurons  (bad=" .. bad_hidden .. ")")
-t:eq(bad_disabled, 0, "add_neuron gate: all 50 genomes have exactly 20 disabled links  (bad=" .. bad_disabled .. ")")
 
 return t:summary()

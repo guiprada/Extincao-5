@@ -1,20 +1,22 @@
 <!DOCTYPE html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Extincao-5 — ghost playback</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #111; color: #eee; font: 14px/1.5 sans-serif;
-         display: flex; flex-direction: column; align-items: center;
-         padding: 1.5rem; gap: 1rem; min-height: 100vh; }
+         display: flex; flex-direction: column; align-items: flex-start;
+         padding: 1rem; gap: .75rem; min-height: 100vh; }
   h1 { font-size: 1rem; letter-spacing: .08em; color: #aaa; }
-  canvas { image-rendering: pixelated; border: 1px solid #333; }
-  #controls { display: flex; gap: .75rem; align-items: center; }
+  canvas { image-rendering: pixelated; border: 1px solid #333;
+           max-width: 100%; height: auto; display: block; }
+  #controls { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
   button { background: #222; color: #ddd; border: 1px solid #444;
            padding: .35rem .9rem; border-radius: 3px; cursor: pointer;
            font-size: 13px; }
   button:hover { background: #2a2a2a; }
   button:disabled { opacity: .4; cursor: default; }
-  #status { color: #888; font-size: 12px; min-width: 20rem; text-align: center; }
+  #status { color: #888; font-size: 12px; }
   #info   { font-size: 12px; color: #666; }
 </style>
 
@@ -35,7 +37,7 @@ const WALL_COLOR   = "#1a1a2e";
 const OPEN_COLOR   = "#000000";
 const GHOST_COLOR  = "#ff6b9d";
 const HOME_COLOR   = "#4a90d9";
-const SCALE        = 2;    // canvas pixels per game pixel
+const SCALE        = 1;
 
 async function loadTrace() {
   const r = await fetch("fixtures/ghost_trace/trace.json");
@@ -126,47 +128,60 @@ async function main() {
 
   const ctx   = setupCanvas(trace);
   const ghost = buildGhost(trace);
-  let tick    = 0;
-  let playing = false;
-  let raf     = null;
+  let tick      = 0;
+  let playing   = false;
+  let raf       = null;
+  let lastTs    = null;    // for dt accumulation
+  let accum     = 0;      // seconds of unprocessed elapsed time
 
   function render() {
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     drawMap(ctx, trace);
     drawGhost(ctx, ghost, trace);
     info.textContent =
-      `tick ${tick}/${trace.meta.n_ticks}  ` +
+      `tick ${tick}  ` +
       `cell (${ghost.cellX},${ghost.cellY})  ` +
       `pos (${ghost.x.toFixed(1)},${ghost.y.toFixed(1)})  ` +
       `dir ${ghost.direction}`;
   }
 
   function step() {
-    if (tick >= trace.meta.n_ticks) return false;
     ghost.update(trace.meta.dt, trace.meta.speed);
     tick++;
     render();
-    return true;
   }
 
   function resetState() {
     ghost.reset(trace.meta.init.cell_x, trace.meta.init.cell_y, trace.meta.init.direction);
-    tick = 0;
+    tick  = 0;
+    accum = 0;
+    lastTs = null;
     render();
     status.textContent = `reset — tick 0`;
   }
 
   function stopPlay() {
     playing = false;
+    lastTs  = null;
     if (raf) { cancelAnimationFrame(raf); raf = null; }
     document.getElementById("btn-play").textContent = "▶ Play";
     document.getElementById("btn-step").disabled = false;
   }
 
-  function loop() {
+  function loop(ts) {
     if (!playing) return;
-    if (!step()) { stopPlay(); status.textContent = "done — all ticks played"; return; }
-    status.textContent = `playing — tick ${tick}/${trace.meta.n_ticks}`;
+    if (lastTs !== null) accum += (ts - lastTs) / 1000;
+    lastTs = ts;
+    const DT = trace.meta.dt;
+    // Guard against spiral-of-death if tab was hidden: cap to 4 steps per frame.
+    const steps = Math.min(Math.floor(accum / DT), 4);
+    for (let i = 0; i < steps; i++) {
+      ghost.update(DT, trace.meta.speed);
+      tick++;
+      accum -= DT;
+    }
+    render();
+    status.textContent = `playing — tick ${tick}`;
     raf = requestAnimationFrame(loop);
   }
 
@@ -175,13 +190,15 @@ async function main() {
       stopPlay();
     } else {
       playing = true;
+      lastTs  = null;
       document.getElementById("btn-play").textContent = "⏸ Pause";
       document.getElementById("btn-step").disabled = true;
-      loop();
+      raf = requestAnimationFrame(loop);
     }
   });
   document.getElementById("btn-step").addEventListener("click", () => {
-    if (!step()) status.textContent = "done — all ticks played";
+    step();
+    status.textContent = `stepped — tick ${tick}`;
   });
   document.getElementById("btn-reset").addEventListener("click", () => {
     stopPlay();

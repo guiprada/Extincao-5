@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Runs web/extinction/test.html in headless Chrome and reports pass/fail.
+# Runs a web/extinction test page in headless Chrome and reports pass/fail.
+#
+# Usage:
+#   tools/anntest.sh [page] [min_assertions]
+#   tools/anntest.sh                        # test.html, floor 1650
+#   tools/anntest.sh test.html              # same
+#   tools/anntest.sh ghost_test.html 3013   # ghost trace test, floor 3013
 #
 # There is no JS toolchain on this box and node is deliberately not used; the
 # page is served over HTTP because fetch() of the fixtures is blocked on
@@ -10,10 +16,12 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
+PAGE="${1:-test.html}"
+
 # Floor on the assertion count, so a suite that silently SHRINKS is a failure
 # rather than a green run. Raise it when fixtures are added; never lower it to
 # make a run pass.
-MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-1650}"  # 3 fixtures x (outputs + every neuron activation)
+MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-${2:-1650}}"  # default 1650 for test.html
 
 BIN="${EXT5_HEADLESS_SHELL:-/home/guiprada/.local/opt/portal-webtest/chrome-headless-shell-linux64/chrome-headless-shell}"
 [ -x "$BIN" ] || { echo "no headless browser at $BIN" >&2
@@ -29,15 +37,15 @@ python3 -m http.server "$PORT" --bind 127.0.0.1 --directory web/extinction >/dev
 SRV=$!
 
 for _ in $(seq 1 50); do
-	curl -sf -o /dev/null "http://127.0.0.1:$PORT/test.html" && break
+	curl -sf -o /dev/null "http://127.0.0.1:$PORT/$PAGE" && break
 	sleep 0.1
 done
-curl -sf -o /dev/null "http://127.0.0.1:$PORT/test.html" || {
+curl -sf -o /dev/null "http://127.0.0.1:$PORT/$PAGE" || {
 	echo "static server never came up on port $PORT" >&2; exit 2; }
 
 "$BIN" --headless --no-sandbox --disable-gpu \
 	--virtual-time-budget=30000 --dump-dom \
-	"http://127.0.0.1:$PORT/test.html" 2>/dev/null > "$DOM"
+	"http://127.0.0.1:$PORT/$PAGE" 2>/dev/null > "$DOM"
 
 # ⛔ --dump-dom emits the page's own SOURCE, and test.html's script contains the
 # literals "RESULT:" and "ALL TESTS PASSED" inside its template strings. Grepping

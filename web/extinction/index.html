@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Extincao-5 — ghost playback</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #111; color: #eee; font: 14px/1.5 sans-serif;
+         display: flex; flex-direction: column; align-items: center;
+         padding: 1.5rem; gap: 1rem; min-height: 100vh; }
+  h1 { font-size: 1rem; letter-spacing: .08em; color: #aaa; }
+  canvas { image-rendering: pixelated; border: 1px solid #333; }
+  #controls { display: flex; gap: .75rem; align-items: center; }
+  button { background: #222; color: #ddd; border: 1px solid #444;
+           padding: .35rem .9rem; border-radius: 3px; cursor: pointer;
+           font-size: 13px; }
+  button:hover { background: #2a2a2a; }
+  button:disabled { opacity: .4; cursor: default; }
+  #status { color: #888; font-size: 12px; min-width: 20rem; text-align: center; }
+  #info   { font-size: 12px; color: #666; }
+</style>
+
+<h1>Extincao-5 — ghost playback (step 1)</h1>
+<canvas id="cv"></canvas>
+<div id="controls">
+  <button id="btn-play">▶ Play</button>
+  <button id="btn-step">Step →</button>
+  <button id="btn-reset">⟳ Reset</button>
+</div>
+<div id="status">loading…</div>
+<div id="info"></div>
+
+<script type="module">
+import { Ghost } from "./ghost.js";
+
+const WALL_COLOR   = "#1a1a2e";
+const OPEN_COLOR   = "#000000";
+const GHOST_COLOR  = "#ff6b9d";
+const HOME_COLOR   = "#4a90d9";
+const SCALE        = 2;    // canvas pixels per game pixel
+
+async function loadTrace() {
+  const r = await fetch("fixtures/ghost_trace/trace.json");
+  if (!r.ok) throw new Error(`trace.json HTTP ${r.status}`);
+  return r.json();
+}
+
+function buildGhost(trace) {
+  const { meta } = trace;
+  const { init } = meta;
+  const ghost = new Ghost({
+    grid:     trace.grid,
+    home:     { x: init.home_x, y: init.home_y },
+    tryOrder: init.try_order,
+    tilesize: meta.tilesize,
+  });
+  ghost.reset(init.cell_x, init.cell_y, init.direction);
+  return ghost;
+}
+
+function setupCanvas(trace) {
+  const { meta } = trace;
+  const cols = trace.grid[0].length;
+  const rows = trace.grid.length;
+  const W = cols * meta.tilesize * SCALE;
+  const H = rows * meta.tilesize * SCALE;
+  const cv = document.getElementById("cv");
+  cv.width  = W;
+  cv.height = H;
+  return cv.getContext("2d");
+}
+
+function drawMap(ctx, trace) {
+  const { meta } = trace;
+  const ts = meta.tilesize * SCALE;
+  for (let cy = 0; cy < trace.grid.length; cy++) {
+    for (let cx = 0; cx < trace.grid[cy].length; cx++) {
+      ctx.fillStyle = trace.grid[cy][cx] ? WALL_COLOR : OPEN_COLOR;
+      ctx.fillRect(cx * ts, cy * ts, ts, ts);
+    }
+  }
+  // draw home cell marker
+  const { init } = meta;
+  const hx = (init.home_x - 1) * ts;
+  const hy = (init.home_y - 1) * ts;
+  ctx.fillStyle = HOME_COLOR + "55";
+  ctx.fillRect(hx, hy, ts, ts);
+}
+
+function drawGhost(ctx, ghost, trace) {
+  const ts   = trace.meta.tilesize * SCALE;
+  const r    = ts * 0.4;
+  const px   = ghost.x * SCALE;
+  const py   = ghost.y * SCALE;
+  ctx.fillStyle = GHOST_COLOR;
+  ctx.beginPath();
+  ctx.arc(px, py, r, Math.PI, 0);
+  // body base (wavy bottom)
+  ctx.lineTo(px + r, py + r * 0.6);
+  const waves = 3;
+  const ww = (2 * r) / waves;
+  for (let i = 0; i < waves; i++) {
+    const wx = px + r - (i + 1) * ww;
+    const cp = (i % 2 === 0) ? py + r * 1.2 : py + r * 0.2;
+    ctx.quadraticCurveTo(wx + ww / 2, cp, wx, py + r * 0.6);
+  }
+  ctx.closePath();
+  ctx.fill();
+  // direction indicator dot
+  const { dcx, dcy } = { up:{dcx:0,dcy:-1}, down:{dcx:0,dcy:1}, left:{dcx:-1,dcy:0}, right:{dcx:1,dcy:0}, idle:{dcx:0,dcy:0} }[ghost.direction];
+  ctx.fillStyle = "#fff8";
+  ctx.beginPath();
+  ctx.arc(px + dcx * r * 0.5, py + dcy * r * 0.5, r * 0.18, 0, 2 * Math.PI);
+  ctx.fill();
+}
+
+async function main() {
+  const status = document.getElementById("status");
+  const info   = document.getElementById("info");
+  let trace;
+  try {
+    trace = await loadTrace();
+    status.textContent = `trace loaded — ${trace.meta.n_ticks} ticks`;
+  } catch (e) {
+    status.textContent = `error: ${e.message}`;
+    return;
+  }
+
+  const ctx   = setupCanvas(trace);
+  const ghost = buildGhost(trace);
+  let tick    = 0;
+  let playing = false;
+  let raf     = null;
+
+  function render() {
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    drawMap(ctx, trace);
+    drawGhost(ctx, ghost, trace);
+    info.textContent =
+      `tick ${tick}/${trace.meta.n_ticks}  ` +
+      `cell (${ghost.cellX},${ghost.cellY})  ` +
+      `pos (${ghost.x.toFixed(1)},${ghost.y.toFixed(1)})  ` +
+      `dir ${ghost.direction}`;
+  }
+
+  function step() {
+    if (tick >= trace.meta.n_ticks) return false;
+    ghost.update(trace.meta.dt, trace.meta.speed);
+    tick++;
+    render();
+    return true;
+  }
+
+  function resetState() {
+    ghost.reset(trace.meta.init.cell_x, trace.meta.init.cell_y, trace.meta.init.direction);
+    tick = 0;
+    render();
+    status.textContent = `reset — tick 0`;
+  }
+
+  function stopPlay() {
+    playing = false;
+    if (raf) { cancelAnimationFrame(raf); raf = null; }
+    document.getElementById("btn-play").textContent = "▶ Play";
+    document.getElementById("btn-step").disabled = false;
+  }
+
+  function loop() {
+    if (!playing) return;
+    if (!step()) { stopPlay(); status.textContent = "done — all ticks played"; return; }
+    status.textContent = `playing — tick ${tick}/${trace.meta.n_ticks}`;
+    raf = requestAnimationFrame(loop);
+  }
+
+  document.getElementById("btn-play").addEventListener("click", () => {
+    if (playing) {
+      stopPlay();
+    } else {
+      playing = true;
+      document.getElementById("btn-play").textContent = "⏸ Pause";
+      document.getElementById("btn-step").disabled = true;
+      loop();
+    }
+  });
+  document.getElementById("btn-step").addEventListener("click", () => {
+    if (!step()) status.textContent = "done — all ticks played";
+  });
+  document.getElementById("btn-reset").addEventListener("click", () => {
+    stopPlay();
+    resetState();
+  });
+
+  render();
+  status.textContent = `ready — ${trace.meta.n_ticks} ticks, press Play or Step`;
+}
+
+main().catch(e => {
+  document.getElementById("status").textContent = `fatal: ${e.message}`;
+  console.error(e);
+});
+</script>

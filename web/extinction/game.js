@@ -199,7 +199,8 @@ export class Ghost {
   }
 
   _chaseTarget() {
-    const p = this._playerCell || { x: this._cx, y: this._cy };
+    if (!this._playerCell) return { x: this._home.x, y: this._home.y };
+    const p = this._playerCell;
     const off = this._targetOffset;
     const dmap = {
       up:    { dx:  0, dy: -1 },
@@ -237,6 +238,7 @@ export class Player {
     this._relayYCnt     = 0;
     this._lastCx        = -1;
     this._lastCy        = -1;
+    this._enabledDirs   = {};  // starts empty like Lua's _enabled_directions = {}
     this.isActive       = true;
   }
 
@@ -255,6 +257,7 @@ export class Player {
     this._relayX = 0; this._relayY = 0;
     this._relayXCnt = 0; this._relayYCnt = 0;
     this._lastCx = -1; this._lastCy = -1;
+    this._enabledDirs = {};  // starts empty like Lua's _enabled_directions = {}
     this.isActive = true;
   }
 
@@ -322,10 +325,12 @@ export class Player {
     if (!this.isActive) return;
 
     // apply next_direction with relay cornering
+    // Uses cached _enabledDirs (starts empty, like Lua's _enabled_directions = {}).
+    // On first tick, _enabledDirs is empty so apply_next_direction is a no-op.
     const nd = this._nextDirection;
     if (nd !== "idle") {
       const c = this._grid.cellToCenter(this._cx, this._cy);
-      const en = this._grid.enabledDirections(this._cx, this._cy);
+      const en = this._enabledDirs;
       if ((nd === "up" || nd === "down") && en[nd]) {
         this._direction = nd;
         this._relayX    = this._x - c.x;
@@ -357,6 +362,12 @@ export class Player {
     if (nc.cx !== this._cx || nc.cy !== this._cy) {
       this._lastCx = this._cx; this._lastCy = this._cy;
       this._cx = nc.cx; this._cy = nc.cy;
+    }
+
+    // update _enabledDirs when current cell differs from last-known-different cell
+    // (mirrors Lua's: if _cell.x ~= _last_cell.x then _enabled_directions = get_enabled_directions())
+    if (this._cx !== this._lastCx || this._cy !== this._lastCy) {
+      this._enabledDirs = this._grid.enabledDirections(this._cx, this._cy);
     }
 
     // relay correction
@@ -439,7 +450,7 @@ export class Pill {
 }
 
 // ---- GameState ----
-// Full live simulation matching extinction.lua update order.
+// Full live simulation matching extinction.lua update order exactly.
 export class GameState {
   constructor(trace, ann) {
     const meta   = trace.meta;
@@ -450,10 +461,10 @@ export class GameState {
     const ts = meta.tilesize;
     this._grid = new Grid(trace.grid, ts);
 
-    const ghostHomes = meta.ghost_homes;      // [[x,y], ...]
-    const invalidCells = trace.invalid_cells; // [[x,y], ...]
+    const ghostHomes   = meta.ghost_homes;
+    const invalidCells = trace.invalid_cells;
 
-    this._ghosts = trace.meta.init.ghosts.map((g, i) => {
+    this._ghosts = trace.meta.init.ghosts.map(g => {
       const home = ghostHomes[g.home - 1];
       const gh = new Ghost({
         grid:         this._grid,
@@ -478,203 +489,196 @@ export class GameState {
       return pill;
     });
 
-    this._ghostState = trace.meta.init.ghost_state;
+    this._ghostState      = trace.meta.init.ghost_state;
     this._ghostStateTimer = 0;
-    this._scatterTime  = meta.ghost_scatter_time;
-    this._chaseTime    = meta.ghost_chase_time;
-    this._pillEffectTime = meta.pill_effect_time;
-    this._playerSpeed = meta.player_speed;
-    this._ghostSpeed  = meta.ghost_speed;
-    this._dt = meta.dt;
-    this._tick = 0;
-    this._spl  = meta.search_path_length;  // = 5 from conf
+    this._scatterTime     = meta.ghost_scatter_time;
+    this._chaseTime       = meta.ghost_chase_time;
+    this._pillEffectTime  = meta.pill_effect_time;
+    this._playerSpeed     = meta.player_speed;
+    this._ghostSpeed      = meta.ghost_speed;
+    this._dt              = meta.dt;
+    this._tick            = 0;
+    this._spl             = meta.search_path_length;
 
     this._validCells   = trace.valid_cells;
     this._invalidCells = invalidCells;
 
     this._catchCount = 0;
-    this.events = [];
+    this.events      = [];
 
-    // Tracks the effective state at end of previous tick (for direction reversal detection).
-    this._lastEffectiveState = this._ghostState;
+    // Lua two-flag pill state machine (one-tick delay for frightened).
+    this._gotPill       = false;  // set when player eats pill; cleared when pill expires
+    this._pillIsInEffect = false; // set on next tick after eating; cleared when pill expires
 
-    // Test injection hooks (set by replay test before each step).
-    this._testPlayerSpawn    = null;  // {cell_x, cell_y} overrides random respawn
-    this._testGhostReset     = null;  // array of {cell_x,cell_y,direction} overrides ghost reset
-    this._testGhostPositions = null;  // array of {x,y,cell_x,cell_y,direction,is_active} injected after ghost physics
-    this._playerJustRespawned = false;
+    // Draw replay: set _draws and _drawIdx from trace before running steps.
+    this._draws   = null;
+    this._drawIdx = 0;
   }
 
-  get tick()        { return this._tick; }
-  get ghostState()  { return this._ghostState; }
-  get ghosts()      { return this._ghosts; }
-  get player()      { return this._player; }
-  get pills()       { return this._pills; }
-  get grid()        { return this._grid; }
-  get meta()        { return this._meta; }
-  get catchCount()  { return this._catchCount; }
+  get tick()               { return this._tick; }
+  get ghostState()         { return this._ghostState; }
+  get effectiveGhostState(){ return this._ghostState; }  // = 'frightened' when pillIsInEffect
+  get ghosts()             { return this._ghosts; }
+  get player()             { return this._player; }
+  get pills()              { return this._pills; }
+  get grid()               { return this._grid; }
+  get meta()               { return this._meta; }
+  get catchCount()         { return this._catchCount; }
 
-  get effectiveGhostState() {
-    if (this._pills.some(pl => pl.inEffect)) return "frightened";
-    return this._ghostState;
+  _nextDraw() {
+    if (this._draws && this._drawIdx < this._draws.length) {
+      return this._draws[this._drawIdx++];
+    }
+    return Math.floor(Math.random() * this._invalidCells.length) + 1;
   }
 
-  // Core step with optional mid-step snapshot callback.
-  // cb(this) is called at the ANN call point: after ghost physics + collision
-  // + pill eating, before player ANN and physics. This matches the trace
-  // snapshot timing (frames[i] recorded at the ANN call of tick i+1).
+  // One full simulation tick, mirroring Lua's gs.update(dt) exactly.
+  // Snapshot callback cb(this) fires at END of tick (after all physics).
   stepWithSnapshot(cb) {
     this._tick++;
-    this._playerJustRespawned = false;
     const dt = this._dt;
+    const ts = this._meta.tilesize;
     const p  = this._player;
 
-    // 1. Pill timers (advance inEffect timers; expire when timer >= maxTimer)
-    for (const pill of this._pills) pill.update(dt);
-
-    // 2. Ghost state machine.
-    //    Priority: any pill inEffect → 'frightened'.
-    //    When pill expires → 'scattering'.
-    //    Otherwise: scatter ↔ chase cycle via timer.
-    if (this._pills.some(pl => pl.inEffect)) {
-      if (this._ghostState !== "frightened") {
-        this._ghostState = "frightened";
-        this._ghostStateTimer = 0;
+    // ── Step 1: pillsPopulation:update(dt) ──
+    // Advance in-effect pill timers; on expiry → effect_off + relocate pill.
+    for (const pill of this._pills) {
+      if (!pill.inEffect) continue;
+      pill._timer += dt;
+      if (pill._timer >= pill._maxTimer) {
+        pill.inEffect = false;
+        pill._timer   = 0;
+        this._gotPill = false;  // pill expired → clear got_pill
+        // Pill:reset() → new random valid cell + pixel offsets
+        const vc = this._validCells[Math.floor(Math.random() * this._validCells.length)];
+        const c  = this._grid.cellToCenter(vc[0], vc[1]);
+        const offRange = Math.ceil(ts * 0.17);  // ceil(28*0.17)=5; range [-4,5) → [-4..4]
+        const ox = Math.floor(Math.random() * (offRange * 2)) - offRange + 1;
+        const oy = Math.floor(Math.random() * (offRange * 2)) - offRange + 1;
+        pill.reset(vc[0], vc[1], c.x + ox, c.y + oy);
       }
-      // timer does not advance during frightened (preserved for after pill)
-    } else if (this._ghostState === "frightened") {
-      // pill just expired
-      this._ghostState = "scattering";
+    }
+
+    // ── Step 2: Ghost state machine (got_pill / pill_is_in_effect flags) ──
+    if (this._gotPill && !this._pillIsInEffect) {
+      // Pill eaten last tick → enter frightened this tick
+      this._pillIsInEffect = true;
+      this._ghostState = 'frightened';
+      // timer:stop() — suspend scatter/chase timer during frightened
+      this._applyDirectionReversal();  // flip all active ghosts
+    } else if (this._pillIsInEffect && !this._gotPill) {
+      // Pill expired in step 1 → back to scattering; NO direction flip
+      this._pillIsInEffect = false;
+      this._ghostState     = 'scattering';
       this._ghostStateTimer = 0;
-    } else {
+    } else if (!this._pillIsInEffect) {
+      // Normal scatter ↔ chase cycle with direction flip on each transition
       this._ghostStateTimer += dt;
-      if (this._ghostState === "scattering" && this._ghostStateTimer >= this._scatterTime) {
+      if (this._ghostState === 'scattering' && this._ghostStateTimer >= this._scatterTime) {
         this._ghostStateTimer -= this._scatterTime;
-        this._ghostState = "chasing";
-      } else if (this._ghostState === "chasing" && this._ghostStateTimer >= this._chaseTime) {
+        this._ghostState = 'chasing';
+        this._applyDirectionReversal();
+      } else if (this._ghostState === 'chasing' && this._ghostStateTimer >= this._chaseTime) {
         this._ghostStateTimer -= this._chaseTime;
-        this._ghostState = "scattering";
+        this._ghostState = 'scattering';
+        this._applyDirectionReversal();
       }
     }
+    // effectiveState = this._ghostState ('frightened' when pillIsInEffect=true)
+    const effectiveState = this._ghostState;
 
-    const effectiveState = this.effectiveGhostState;
+    // ── Step 5: GhostPopulation:update ──
+    // For each ghost: if inactive → respawn; else collision check BEFORE movement → physics.
+    let playerCaught = false;
+    const ghostsEatenThisTick = [];
 
-    // 3. Direction reversal if effectiveState changed since last tick
-    if (effectiveState !== this._lastEffectiveState) {
-      this._applyDirectionReversal();
-    }
-    this._lastEffectiveState = effectiveState;
+    for (let i = 0; i < this._ghosts.length; i++) {
+      const g = this._ghosts[i];
 
-    // 4. Ghost physics
-    for (const ghost of this._ghosts) {
-      ghost.update(dt, this._ghostSpeed, effectiveState, {
-        x: p.cellX, y: p.cellY,
-      }, p.direction);
-    }
+      if (!g.isActive) {
+        // Ghost was eaten/inactive → replace(): reset to random valid cell, skip physics.
+        const vc = this._validCells[Math.floor(Math.random() * this._validCells.length)];
+        g.reset(vc[0], vc[1], null);
+        continue;
+      }
 
-    // 5. Ghost-player collision (BEFORE player ANN, matching Lua update order)
-    if (p.isActive) {
-      for (let i = 0; i < this._ghosts.length; i++) {
-        const g = this._ghosts[i];
-        if (!g.isActive) continue;
+      // Collision check BEFORE movement (uses x,y from end of previous tick).
+      // Threshold = tilesize = 28px (matches Ghost._tilesize in Lua).
+      if (p.isActive) {
         const dist = Math.hypot(p.x - g.x, p.y - g.y);
-        if (dist < this._meta.tilesize / 2) {
-          if (effectiveState === "frightened") {
-            this.events.push({ tick: this._tick, type: "ghost_eaten", ghostIdx: i });
-            g.isActive = false;
-            // Ghost stays inactive; no immediate respawn (matches Lua behavior)
+        if (dist < ts) {
+          if (effectiveState === 'frightened') {
+            this.events.push({ tick: this._tick, type: 'ghost_eaten', ghostIdx: i });
+            ghostsEatenThisTick.push(i);  // deactivate after ghost finishes its physics
           } else {
-            this.events.push({ tick: this._tick, type: "player_caught" });
-            this._catchCount++;
-            // Fix: 'chasing' (not 'scattering') on player capture
-            this._ghostState = "chasing";
-            this._lastEffectiveState = "chasing";
-            this._ghostStateTimer = 0;
-            for (const pill of this._pills) { pill.inEffect = false; pill._timer = 0; }
-            // Reset ghosts to init home corners
-            if (this._testGhostReset) {
-              for (let j = 0; j < this._ghosts.length; j++) {
-                const ig = this._testGhostReset[j];
-                this._ghosts[j].reset(ig.cell_x, ig.cell_y, ig.direction);
-              }
-              this._testGhostReset = null;
-            } else {
-              const initGhosts = this._meta.init.ghosts;
-              for (let j = 0; j < this._ghosts.length; j++) {
-                const ig = initGhosts[j];
-                const dir = this._computeResetDirection(this._ghosts[j], ig.cell_x, ig.cell_y);
-                this._ghosts[j].reset(ig.cell_x, ig.cell_y, dir);
-              }
-            }
-            // Respawn player
-            if (this._testPlayerSpawn) {
-              p.reset(this._testPlayerSpawn.cell_x, this._testPlayerSpawn.cell_y, "idle");
-              p._nextDirection = "idle";
-              this._testPlayerSpawn = null;
-            } else {
-              const vc = this._validCells[Math.floor(Math.random() * this._validCells.length)];
-              p.reset(vc[0], vc[1], "idle");
-              p._nextDirection = "idle";
-            }
-            this._playerJustRespawned = true;
+            p.isActive   = false;
+            playerCaught = true;
           }
-          break;
         }
       }
+
+      // Ghost physics (runs even for ghosts about to be deactivated — matches Lua).
+      const playerCell = p.isActive ? { x: p.cellX, y: p.cellY } : null;
+      const playerDir  = p.isActive ? p.direction : 'idle';
+      g.update(dt, this._ghostSpeed, effectiveState, playerCell, playerDir,
+               () => this._nextDraw());
     }
 
-    // 5.5. Inject test ghost positions after physics (for frightened / RNG frames)
-    if (this._testGhostPositions) {
+    // Deactivate eaten ghosts after their physics step completed.
+    for (const i of ghostsEatenThisTick) this._ghosts[i].isActive = false;
+
+    // ── Step 6a: Player respawn if caught (player_caught_callback + AutoPlayer:reset) ──
+    if (playerCaught) {
+      this._catchCount++;
+      this.events.push({ tick: this._tick, type: 'player_caught' });
+      // player_caught_callback(): ghost_state='chasing', reset pills, reposition_ghosts()
+      this._ghostState     = 'chasing';
+      this._pillIsInEffect = false;
+      this._gotPill        = false;
+      this._ghostStateTimer = 0;
+      for (const pill of this._pills) { pill.inEffect = false; pill._timer = 0; }
+      // reposition_ghosts(): reset all ghosts to init home corners.
+      // Direction from get_random_valid_direction() → 1 draw per ghost (Lua order).
+      const initGhosts = this._meta.init.ghosts;
       for (let j = 0; j < this._ghosts.length; j++) {
-        const tg = this._testGhostPositions[j];
-        if (!tg) continue;
-        this._ghosts[j]._x  = tg.x;
-        this._ghosts[j]._y  = tg.y;
-        this._ghosts[j]._cx = tg.cell_x;
-        this._ghosts[j]._cy = tg.cell_y;
-        this._ghosts[j]._direction = tg.direction;
-        this._ghosts[j]._alreadyCentered = false;
-        this._ghosts[j]._debounce = false;
-        if (tg.is_active !== undefined) this._ghosts[j].isActive = tg.is_active;
+        const ig = initGhosts[j];
+        const dirDraw = this._nextDraw();  // random(1, N) for valid dirs at home corner
+        const dir = this._ghostDirFromDraw(ig.cell_x, ig.cell_y, dirDraw);
+        this._ghosts[j].reset(ig.cell_x, ig.cell_y, dir);
       }
-      this._testGhostPositions = null;
+      // AutoPlayer_NEAT:reset(nil): 1 draw for valid cell (after the 4 ghost draws)
+      const cellDraw = this._nextDraw();
+      const vc = this._validCells[(cellDraw - 1) % this._validCells.length];
+      p.reset(vc[0], vc[1], 'idle');
+      p._nextDirection = 'idle';
+      p.isActive = true;
     }
 
-    // 5.75. Pill eating — BEFORE snapshot, so the snapshot sees inEffect=true.
-    //   Skip on player-respawn tick (prevents eating pill on same tick as respawn).
-    if (p.isActive && !this._playerJustRespawned) {
+    // ── Step 6b: AutoPlayer_NEAT:update (ANN + GridActor physics) ──
+    // Skipped on player-caught tick (the replaced player has no update() call this tick).
+    if (p.isActive && !playerCaught) {
+      const activeGhosts = this._ghosts
+        .filter(g => g.isActive)
+        .map(g => ({ cellX: g.cellX, cellY: g.cellY }));
+      const activePills = this._pills
+        .filter(pl => pl.isActive && !pl.inEffect)
+        .map(pl => ({ cellX: pl.cellX, cellY: pl.cellY }));
+      p.computeANN(activeGhosts, activePills, effectiveState, this._spl);
+      p.update(dt, this._playerSpeed);
+
+      // Pill eating detection: grid:update_collision → cell-based collision.
       for (const pill of this._pills) {
         if (!pill.inEffect && pill.isActive &&
-            Math.hypot(p.x - pill.x, p.y - pill.y) < this._meta.tilesize / 2) {
-          this.events.push({ tick: this._tick, type: "pill_eaten" });
+            p.cellX === pill.cellX && p.cellY === pill.cellY) {
+          this.events.push({ tick: this._tick, type: 'pill_eaten' });
           pill.startEffect(this._pillEffectTime);
-          // _ghostState → 'frightened' via step 2 of NEXT tick (when pill inEffect=true).
-          // Direction reversal fires at that same next tick's step 3.
+          this._gotPill = true;  // step 2 of NEXT tick will trigger 'frightened'
         }
       }
     }
 
-    // 6. Snapshot callback — ANN call point (trace frames[i] recorded here)
+    // ── Snapshot at END of full tick (matches Lua's snap_all() after gs.update()) ──
     if (cb) cb(this);
-
-    // 7+8. Skip ANN and physics on player-caught tick.
-    //   In Lua, the newly-respawned actor's first tick has no ANN call.
-    //   _nextDirection stays 'idle' (set by Player.reset above), so the
-    //   NEXT tick's ANN sees prevDir='idle' in inputs[0..3].
-    if (!this._playerJustRespawned) {
-      // 7. Player ANN
-      const eff2 = this.effectiveGhostState;
-      const activeGhosts = this._ghosts.filter(g => g.isActive).map(g => ({
-        cellX: g.cellX, cellY: g.cellY,
-      }));
-      const activePills = this._pills.filter(pl => pl.isActive && !pl.inEffect).map(pl => ({
-        cellX: pl.cellX, cellY: pl.cellY,
-      }));
-      p.computeANN(activeGhosts, activePills, eff2, this._spl);
-
-      // 8. Player physics
-      p.update(dt, this._playerSpeed);
-    }
 
     return this;
   }
@@ -683,44 +687,34 @@ export class GameState {
     return this.stepWithSnapshot(null);
   }
 
-  // Reverse all active ghost directions (for state transitions).
-  // Ghost will try reversed direction; if wall, physics picks new dir on next tick.
+  // Compute ghost direction from a 1-indexed draw, mirroring get_random_valid_direction().
+  // Valid directions at (cx,cy) are built in Lua order: up,down,left,right (if not blocked).
+  // draw is the result of math.random(1, N) → index into that list.
+  _ghostDirFromDraw(cx, cy, draw) {
+    const dirs = [];
+    if (!this._grid.isBlocked(cx, cy - 1)) dirs.push('up');
+    if (!this._grid.isBlocked(cx, cy + 1)) dirs.push('down');
+    if (!this._grid.isBlocked(cx - 1, cy)) dirs.push('left');
+    if (!this._grid.isBlocked(cx + 1, cy)) dirs.push('right');
+    if (dirs.length === 0) return 'idle';
+    return dirs[(draw - 1) % dirs.length];
+  }
+
+  // Reverse all active ghost directions (for state transitions with flip).
   _applyDirectionReversal() {
     for (const ghost of this._ghosts) {
       if (!ghost.isActive) continue;
       const rev = OPPOSITE[ghost._direction];
       if (rev) {
-        ghost._direction = rev;
+        ghost._direction     = rev;
         ghost._alreadyCentered = false;
-        ghost._debounce = false;
+        ghost._debounce      = false;
       }
     }
   }
 
-  // Compute the direction a ghost takes after being reset to (cx,cy) on player_caught.
-  // Tries to reverse its current direction; if reversed is blocked, excludes both
-  // current and reversed, picks first open direction from tryOrder.
-  _computeResetDirection(ghost, cx, cy) {
-    const curDir = ghost._direction;
-    const revDir = OPPOSITE[curDir];
-    if (revDir) {
-      const d = DIR_DELTA[revDir];
-      if (!this._grid.isBlocked(cx + d.dcx, cy + d.dcy)) return revDir;
-    }
-    const exclude = new Set([curDir, revDir]);
-    for (const idx of ghost._tryOrder) {
-      const dir = DIR_NAMES[idx - 1];
-      if (exclude.has(dir)) continue;
-      const d = DIR_DELTA[dir];
-      if (!this._grid.isBlocked(cx + d.dcx, cy + d.dcy)) return dir;
-    }
-    return curDir || "idle";
-  }
-
   reset() {
-    // Re-initialize from trace init state.
-    const meta = this._meta;
-    const ts   = meta.tilesize;
+    const meta      = this._meta;
     const initGhosts = meta.init.ghosts;
     for (let i = 0; i < this._ghosts.length; i++) {
       const g = initGhosts[i];
@@ -736,6 +730,8 @@ export class GameState {
     }
     this._ghostState      = meta.init.ghost_state;
     this._ghostStateTimer = 0;
+    this._gotPill         = false;
+    this._pillIsInEffect  = false;
     this._tick            = 0;
     this._catchCount      = 0;
     this.events           = [];

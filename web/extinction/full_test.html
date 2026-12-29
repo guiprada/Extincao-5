@@ -600,27 +600,22 @@ async function main() {
   passNote('no ghost teleports (excluding player_caught frames)');
 
   // ================================================================
-  // 13. FULL GAMESTATE REPLAY
+  // 13. FULL GAMESTATE REPLAY (no injection — draw replay only)
   //   Runs the full GameState step-by-step using the trace's champion ANN.
-  //   Injects player-spawn and ghost-reset positions from trace at player_caught
-  //   events, and ghost positions from trace at frightened frames.
-  //   Compares ghost_state, player position, and ghost positions at every step.
-  //   This section FAILS on 9492c92 (ghost_state='scattering' after player_caught,
-  //   wrong ghost/player positions).  Passes after fixes.
+  //   Ghost wander and player-respawn draws come from trace.random_draws.
+  //   No position injection of any kind.
+  //   Compares ghost_state, player pos, ghost pos+isActive, pill inEffect
+  //   at every step (including frightened frames).
   // ================================================================
-  section('13. Full GameState replay — ghost_state, player pos, ghost pos at every step');
+  section('13. Full GameState replay — exact Lua order, draw replay, no injection');
 
   const gs13 = new GameState(trace, ann);
-
-  // Backward-compat stub: if stepWithSnapshot missing, call step() then cb().
-  // The stub still reveals ghost_state failures (shows 'scattering' instead of 'chasing').
-  const _hasSWS = typeof gs13.stepWithSnapshot === 'function';
-  if (!_hasSWS) {
-    gs13.stepWithSnapshot = function(cb) { this.step(); if (cb) cb(this); return this; };
-  }
+  // Wire up draw replay: ghost wander + player-respawn draws come from trace.
+  gs13._draws   = trace.random_draws;
+  gs13._drawIdx = trace.meta.init_random_count;
 
   let replayOK = true;
-  const MAX_ERR = 15;  // stop reporting after this many failures
+  const MAX_ERR = 15;
   let replayErrCount = 0;
 
   function replayAssert(cond, msg) {
@@ -634,19 +629,8 @@ async function main() {
   for (let i = 0; i < frames.length; i++) {
     const tf = frames[i];
 
-    // Set up injections for this step
-    if (tf.player_caught) {
-      gs13._testPlayerSpawn    = tf.player;   // {cell_x, cell_y}
-      gs13._testGhostReset     = tf.ghosts;   // [{cell_x, cell_y, direction}, ...]
-    }
-    if (tf.ghost_state === 'frightened') {
-      // Inject ghost positions (random wander) so ANN sees correct inputs
-      gs13._testGhostPositions = tf.ghosts;
-    }
-
     gs13.stepWithSnapshot(snap => {
-      // Compare raw _ghostState (trace records base state, not effective state).
-      // effectiveGhostState='frightened' when pill in effect even if _ghostState='chasing'.
+      // ghost_state (raw Lua base state recorded in trace)
       replayAssert(snap.ghostState === tf.ghost_state,
         'replay frame ' + i + ': ghost_state got \'' + snap.ghostState +
         '\' expected \'' + tf.ghost_state + '\'');
@@ -659,19 +643,29 @@ async function main() {
         snap.player.y.toFixed(2) + ') expected (' +
         tf.player.x.toFixed(2) + ',' + tf.player.y.toFixed(2) + ')');
 
-      // Ghost positions — only for non-frightened frames (frightened is injected/random)
-      if (tf.ghost_state !== 'frightened') {
-        for (let gi = 0; gi < 4; gi++) {
-          const tg = tf.ghosts[gi];
-          const g  = snap.ghosts[gi];
-          if (!tg.is_active) continue;
-          const gdx = Math.abs(g.x - tg.x);
-          const gdy = Math.abs(g.y - tg.y);
-          replayAssert(gdx <= 0.15 && gdy <= 0.15,
-            'replay frame ' + i + ' ghost[' + gi + ']: (' +
-            g.x.toFixed(2) + ',' + g.y.toFixed(2) + ') expected (' +
-            tg.x.toFixed(2) + ',' + tg.y.toFixed(2) + ')');
-        }
+      // Ghost isActive + positions (all frames including frightened)
+      for (let gi = 0; gi < 4; gi++) {
+        const tg = tf.ghosts[gi];
+        const g  = snap.ghosts[gi];
+        replayAssert(!!g.isActive === !!tg.is_active,
+          'replay frame ' + i + ' ghost[' + gi + ']: isActive got ' + g.isActive +
+          ' expected ' + tg.is_active);
+        if (!tg.is_active) continue;
+        const gdx = Math.abs(g.x - tg.x);
+        const gdy = Math.abs(g.y - tg.y);
+        replayAssert(gdx <= 0.15 && gdy <= 0.15,
+          'replay frame ' + i + ' ghost[' + gi + ']: (' +
+          g.x.toFixed(2) + ',' + g.y.toFixed(2) + ') expected (' +
+          tg.x.toFixed(2) + ',' + tg.y.toFixed(2) + ')');
+      }
+
+      // Pill in_effect state
+      for (let pi = 0; pi < snap.pills.length; pi++) {
+        const tp = tf.pills[pi];
+        const sp = snap.pills[pi];
+        replayAssert(!!sp.inEffect === !!tp.in_effect,
+          'replay frame ' + i + ' pill[' + pi + ']: inEffect got ' + sp.inEffect +
+          ' expected ' + tp.in_effect);
       }
     });
   }
@@ -682,7 +676,6 @@ async function main() {
       (frames.filter(f => f.player_caught).length) + ' player_caught, ' +
       (frames.filter(f => f.ghost_state === 'frightened').length) + ' frightened');
   } else {
-    // Final summary assert (always fails when errors > MAX_ERR to surface the count)
     assert(replayErrCount <= MAX_ERR,
       'replay: ' + replayErrCount + ' total mismatches (first ' + MAX_ERR + ' shown above)');
   }

@@ -138,7 +138,7 @@ async function main() {
     const ann = buildNetwork(genomeData);
     gs  = new GameState(trace, ann);
     ctx = setupCanvas(gs);
-    status.textContent = `trace loaded — ${gs.meta.n_ticks} ticks`;
+    status.textContent = 'loaded';
   } catch (e) {
     status.textContent = `error: ${e.message}`;
     return;
@@ -153,7 +153,7 @@ async function main() {
     render(ctx, gs);
     const p = gs.player;
     info.textContent =
-      `tick ${gs.tick + 1}  ` +
+      `tick ${gs.tick}  ` +
       `state ${gs.effectiveGhostState}  ` +
       `caught ${gs.catchCount}  ` +
       `player (${p.cellX},${p.cellY}) dir ${p.direction}`;
@@ -189,7 +189,7 @@ async function main() {
       for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
     }
     doRender();
-    status.textContent = `playing — tick ${gs.tick + 1} / ${gs.meta.n_ticks}`;
+    status.textContent = `playing — tick ${gs.tick}`;
     raf = requestAnimationFrame(loop);
   }
 
@@ -204,7 +204,7 @@ async function main() {
   });
   document.getElementById("btn-step").addEventListener("click", () => {
     step();
-    status.textContent = `stepped — tick ${gs.tick + 1}`;
+    status.textContent = `stepped — tick ${gs.tick}`;
   });
   document.getElementById("btn-reset").addEventListener("click", () => {
     stopPlay();
@@ -212,7 +212,7 @@ async function main() {
   });
 
   doRender();
-  status.textContent = `ready — ${gs.meta.n_ticks} ticks, press Play or Step`;
+  status.textContent = 'ready — press Play or Step';
 }
 
 main().catch(e => {

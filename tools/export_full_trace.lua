@@ -85,13 +85,21 @@ qpd.fonts.load(qpd.files.fonts_conf)
 -- ============================================================
 -- Optional: luajit tools/export_full_trace.lua SEED TICKS PATH records exactly
 -- TICKS ticks, past the first eaten ghost (respawn, pill relocation).
+-- Two more, GENOME MODE, record another champion: a genome.json and its ANN mode.
 local ARG_SEED, ARG_TICKS, ARG_PATH = tonumber(arg[1]), tonumber(arg[2]), arg[3]
+local ARG_GENOME, ARG_MODE = arg[4], arg[5]
 _BATCH_SEED = ARG_SEED or 42
 _BATCH_CONF = {
     autoplayer_initial_random_population_size = 999999,
     ghost_initial_random_population_size   = 999999,
     headless                               = true,
 }
+if ARG_MODE == "b1" then
+    _BATCH_CONF.autoplayer_ann_mode   = "b1"
+    _BATCH_CONF.autoplayer_ann_layers = "{{count = 12, activation_function_name = 'identity'}, {activation_function_name = 'tanh'}, {count = 1, activation_function_name = 'binary_step'}}"
+elseif ARG_MODE and ARG_MODE ~= "nb4_flat" then
+    error("export_full_trace: unsupported ANN mode " .. ARG_MODE)
+end
 
 -- ============================================================
 -- Step 4: Minimal JSON decoder (for genome.json)
@@ -193,7 +201,7 @@ extinction._run_dir = nil  -- suppress checkpoint saves mid-run
 -- ============================================================
 -- Step 6: Inject fixture genome
 -- ============================================================
-local genome_path = "web/extinction/fixtures/nb4_flat_seed42/genome.json"
+local genome_path = ARG_GENOME or "web/extinction/fixtures/nb4_flat_seed42/genome.json"
 local gf = assert(io.open(genome_path, "r"), "cannot open " .. genome_path)
 local genome_data = decode_json(gf:read("*a"))
 gf:close()

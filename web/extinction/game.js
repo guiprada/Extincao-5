@@ -221,17 +221,32 @@ export class Ghost {
 }
 
 // ---- Player ----
-// Mirrors AutoPlayer_NEAT + GridActor.lua update() for nb4_flat mode.
+// Mirrors AutoPlayer_NEAT + GridActor.lua update().
+// The ANN modes of AutoPlayerAnnModes.lua that are ported, by network shape
+// (inputs>outputs). A genome of any other shape is refused.
+const ANN_MODES = { "17>4": "nb4_flat", "12>1": "b1" };
+
+function annMode(ann) {
+  const shape = `${ann.layers[0].length}>${ann.layers[ann.layers.length - 1].length}`;
+  if (!ANN_MODES[shape]) throw new Error(`unsupported champion: network shape ${shape}`);
+  return ANN_MODES[shape];
+}
+
+const ROTATE_LEFT  = { up: "left",  left: "down",  down: "right", right: "up" };
+const ROTATE_RIGHT = { up: "right", right: "down", down: "left",  left: "up" };
+
 export class Player {
   constructor({ grid, ann, tilesize }) {
     this._grid  = grid;
     this._ann   = ann;
+    this._mode  = annMode(ann);
     this._ts    = tilesize;
 
     this._x  = 0; this._y  = 0;
     this._cx = 0; this._cy = 0;
     this._direction     = "idle";
     this._nextDirection = "idle";
+    this._orientation   = "up";  // where b1 looks; a wall stop does not change it
     this._relayX        = 0;
     this._relayY        = 0;
     this._relayXCnt     = 0;
@@ -254,6 +269,7 @@ export class Player {
     this._x = c.x; this._y = c.y;
     this._direction     = dir || "idle";
     this._nextDirection = dir || "idle";
+    this._orientation   = "up";
     this._relayX = 0; this._relayY = 0;
     this._relayXCnt = 0; this._relayYCnt = 0;
     this._lastCx = -1; this._lastCy = -1;
@@ -261,12 +277,48 @@ export class Player {
     this.isActive = true;
   }
 
-  // Compute nb4_flat 17 inputs and run ANN; set _nextDirection.
+  // Compute the mode's inputs and run ANN; set _nextDirection.
   // ghosts: array of {cx, cy} (cell, 1-indexed)
   // pills: array of {cx, cy}
   // ghostState: string
   // spl: search_path_length (from trace meta)
   computeANN(ghosts, pills, ghostState, spl) {
+    return this._mode === "b1"
+      ? this._computeB1(ghosts, pills, ghostState, spl)
+      : this._computeNb4Flat(ghosts, pills, ghostState, spl);
+  }
+
+  // b1: 12 inputs relative to the orientation, one yes/no output: turn left.
+  _computeB1(ghosts, pills, ghostState, spl) {
+    const cx = this._cx, cy = this._cy;
+    const front = this._orientation, back = OPPOSITE[front];
+    const left = ROTATE_LEFT[front], right = ROTATE_RIGHT[front];
+    const open = dir => {
+      const d = DIR_DELTA[dir];
+      return this._grid.isBlocked(cx + d.dcx, cy + d.dcy) ? 0 : 1;
+    };
+    const see = (dir, actors) => {
+      const d = DIR_DELTA[dir];
+      return this._actorDist(cx, cy, d.dcx, d.dcy, actors, spl) / spl;
+    };
+    const ahead = DIR_DELTA[front];
+
+    const inp = [
+      open(left),
+      this._wallDist(cx, cy, ahead.dcx, ahead.dcy, spl) / spl,
+      open(right),
+      see(front, ghosts), see(back, ghosts), see(left, ghosts), see(right, ghosts),
+      see(front, pills),  see(back, pills),  see(left, pills),  see(right, pills),
+      ghostState === "frightened" ? 1 : 0,
+    ];
+
+    const out = this._ann.getOutputs(inp);
+    if (out[0] === 1) this._orientation = left;
+    this._nextDirection = this._orientation;
+    return { inputs: inp, outputs: out };
+  }
+
+  _computeNb4Flat(ghosts, pills, ghostState, spl) {
     const prevDir = this._nextDirection;
     const cx = this._cx, cy = this._cy;
 
@@ -346,8 +398,7 @@ export class Player {
     if (this._isFrontWall()) {
       this._direction     = "idle";
       this._nextDirection = "idle";
-      this._centerOnCell();
-      this._relayXCnt = 0; this._relayYCnt = 0;
+      this._centerOnCell();  // the relay counters keep running, as in Lua
     }
 
     // move
@@ -374,7 +425,10 @@ export class Player {
     if (this._relayXCnt > 0) {
       this._x -= this._relayX / 2;
       this._relayXCnt--;
-      if (this._relayXCnt === 0) this._centerOnCellX();
+      if (this._relayXCnt === 0) {
+        this._relayYCnt = 0;  // Lua's center_on_cell_x() ends both relays
+        this._centerOnCellX();
+      }
     }
     if (this._relayYCnt > 0) {
       this._y -= this._relayY / 2;

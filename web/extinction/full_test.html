@@ -23,7 +23,11 @@
 import { buildNetwork } from './ann.js';
 import { Grid, Ghost, GameState } from './game.js';
 
-const LONG_SEEDS = [11, 12, 14];
+// Every champion the page can play: its long recordings and its live runs.
+const CHAMPIONS = [
+  { name: 'nb4_flat_seed42', traces: 'long_trace',    seeds: [11, 12, 14] },
+  { name: 'b1_lifetime',     traces: 'long_trace_b1', seeds: [11, 12, 14] },
+];
 
 // ---- tiny test runner ----
 let passed = 0, failed = 0;
@@ -689,14 +693,35 @@ async function main() {
   //   Every tick checks state, draws used, player, ghosts and pills, with
   //   positions and flags. Replay stops at the first wrong tick of a seed.
   // ================================================================
-  for (const seed of LONG_SEEDS) {
-    section('14. Long replay — seed ' + seed);
-    const lt = await (await fetch('fixtures/long_trace/seed' + seed + '.json')).json();
+  const champions = [];
+  for (const c of CHAMPIONS) {
+    const genome = await (await fetch('fixtures/' + c.name + '/genome.json')).json();
+    champions.push({ ...c, ann: buildNetwork(genome) });
+  }
+  // A shape whose mode is not ported must stop, not play wrongly.
+  const nb4 = buildNetwork(await (await fetch('fixtures/nb4_lifetime/genome.json')).json());
+  let refused = false;
+  try { new GameState(trace, nb4); } catch (e) { refused = /unsupported champion/.test(e.message); }
+  assert(refused, 'a 12-input, 4-output champion (nb4) is refused');
+
+  for (const { name, traces, ann, seed } of
+       champions.flatMap(c => c.seeds.map(seed => ({ ...c, seed })))) {
+    section('14. Long replay — ' + name + ' seed ' + seed);
+    const lt = await (await fetch('fixtures/' + traces + '/seed' + seed + '.json')).json();
     assert(lt.rows.length === 8000, 'seed ' + seed + ': 8000 ticks recorded');
     const gs = new GameState(lt, ann);
     gs._draws   = lt.random_draws;
     gs._drawIdx = lt.meta.init_random_count;
     const flag = b => (b ? 1 : 0);
+    // Recordings with inputs also check each sensor: a wrong one may not change
+    // what this champion does, and would only show with another genome.
+    let saw = '';
+    const net = Object.create(ann);
+    net.getOutputs = inp => {
+      saw = inp.map(v => Math.round(v * lt.meta.search_path_length)).join('');
+      return ann.getOutputs(inp);
+    };
+    if (lt.inputs) gs.player._ann = net;
     for (let i = 0; i < lt.rows.length; i++) {
       gs.step();
       const got = [gs.ghostState[0], gs._drawIdx,
@@ -706,8 +731,11 @@ async function main() {
       const want = lt.rows[i];
       const same = got.length === want.length && got.every((v, k) =>
         typeof v === 'number' ? Math.abs(v - want[k]) <= 1e-3 : v === want[k]);
-      assert(same, 'seed ' + seed + ' tick ' + (i + 1) + ': got [' + got + '] expected [' + want + ']');
-      if (!same) break;
+      assert(same, name + ' seed ' + seed + ' tick ' + (i + 1) + ': got [' + got + '] expected [' + want + ']');
+      const sensed = !lt.inputs || saw === lt.inputs[i];
+      if (!sensed) assert(false, name + ' seed ' + seed + ' tick ' + (i + 1) +
+        ': network saw ' + saw + ' expected ' + lt.inputs[i]);
+      if (!same || !sensed) break;
     }
   }
 
@@ -716,7 +744,8 @@ async function main() {
   //   Nobody may stand still for good: ghosts always move on, pills relocate.
   // ================================================================
   section('15. Live play does not freeze');
-  for (let run = 0; run < 10; run++) {
+  for (const { name, ann } of champions) for (let n = 0; n < 10; n++) {
+    const run = name + ' ' + n;
     const gs = new GameState(trace, ann);
     let still = 0, worst = 0, before = '', pillMoves = 0, pillsBefore = '';
     for (let i = 0; i < 30000; i++) {

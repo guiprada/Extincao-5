@@ -1,0 +1,71 @@
+# tools/extincao5-train.service
+#
+# Systemd user service for continuous staged NEAT training on
+# Extincao-5-local.  After each full 3-stage run the service restarts
+# automatically, using a fresh timestamp seed each time.
+#
+# Installation (run once as the user who owns the project):
+#
+#   # 1. Copy the unit file into place
+#   sudo cp tools/extincao5-train.service /etc/systemd/system/
+#
+#   # 2. Edit WorkingDirectory below to match the actual project path,
+#   #    then reload systemd and enable the service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable extincao5-train.service
+#   sudo systemctl start  extincao5-train.service
+#
+#   # 3. Check it is running and watch resource usage
+#   systemctl status extincao5-train.service
+#   journalctl -fu extincao5-train.service
+#   systemd-cgtop
+#
+#   # 4. Stop training temporarily (e.g. before a deploy)
+#   sudo systemctl stop extincao5-train.service
+#
+#   # 5. Restart it after the deploy
+#   sudo systemctl start extincao5-train.service
+#
+# Memory policy:
+#   MemoryMax=512M  — if luajit exceeds this, the OOM killer terminates
+#                     only this service, not the whole system.
+#   MemorySwapMax=0 — no swap; a memory spike terminates the process
+#                     instead of grinding the disk.  The service then
+#                     restarts (Restart=on-failure, RestartSec=120).
+#
+# Candidates are written to <WorkingDirectory>/training/candidates/
+# (outside git).  Nothing is pushed automatically.
+
+[Unit]
+Description=Extincao-5 staged NEAT training (b1 mode, 3 stages)
+After=network.target
+
+[Service]
+Type=simple
+
+# ---- CHANGE THIS to the actual project path on Extincao-5-local ----
+WorkingDirectory=/home/user/Extincao-5
+
+ExecStart=/bin/bash tools/train_staged.sh
+
+# Restart after each completed run (continuous training) or after a crash.
+Restart=on-failure
+RestartSec=120
+
+# --- Resource limits ---
+# Lowest CPU and I/O priority so training never interferes with deploy.
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+
+# Hard memory cap: OOM-kills only this service, not the system.
+MemoryMax=512M
+MemorySwapMax=0
+
+# Keep stdout/stderr in the journal.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

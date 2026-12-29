@@ -77,6 +77,23 @@ fitness_modes.ghost_captures_lifetime_hack_26 = function (self)
 	end
 end
 
+-- Staged curriculum training modes (used by train_staged.sh).
+-- Stage 1 — no ghosts, no pills: reward visiting new cells + moving.
+fitness_modes.stage1_movement = function (self)
+	self._fitness = self:get_visited_count() * 10 + self:get_grid_cell_changes()
+end
+
+-- Stage 2 — ghosts enabled, no pills: reward survival + exploration.
+fitness_modes.stage2_evasion = function (self)
+	self._fitness = self:get_lifetime() * 3 + self:get_visited_count() * 10
+end
+
+-- Stage 3 — full game: reward survival + exploration + pill collection.
+fitness_modes.stage3_full = function (self)
+	self._fitness = self:get_lifetime() * 3 + self:get_visited_count() * 10
+		+ self._pills_caught * 50
+end
+
 -------------------------------------------------------------------------------
 function AutoPlayer_NEAT.init(search_path_length, mutate_chance, mutate_percentage, add_neuron_chance, add_link_chance, loopback_chance, ann_layers, ann_mode, crossover, fitness_mode, autoplayer_neat_speciate, neat_initial_links, neat_fully_connected, negative_weight_and_activation_initialization, autoplayer_neat_add_neuron_with_unit_activation, start_idle, start_on_center)
 	--AutoPlayer.init(search_path_length, mutate_chance, mutate_percentage, ann_layers, ann_mode, crossover, autoplayer_ann_backpropagation, autoplayer_fitness_mode, collision_purge, rotate_purge, initial_bias)

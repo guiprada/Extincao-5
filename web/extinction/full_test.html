@@ -25,8 +25,9 @@ import { Grid, Ghost, GameState } from './game.js';
 
 // Every champion the page can play: its long recordings and its live runs.
 const CHAMPIONS = [
-  { name: 'nb4_flat_seed42', traces: 'long_trace',    seeds: [11, 12, 14] },
-  { name: 'b1_lifetime',     traces: 'long_trace_b1', seeds: [11, 12, 14] },
+  // mobile:false = this champion is known to stay idle most of the time (by design)
+  { name: 'nb4_flat_seed42', traces: 'long_trace',    seeds: [11, 12, 14], mobile: false },
+  { name: 'b1_lifetime',     traces: 'long_trace_b1', seeds: [11, 12, 14], mobile: true  },
 ];
 
 // ---- tiny test runner ----
@@ -744,10 +745,11 @@ async function main() {
   //   Nobody may stand still for good: ghosts always move on, pills relocate.
   // ================================================================
   section('15. Live play does not freeze');
-  for (const { name, ann } of champions) for (let n = 0; n < 10; n++) {
+  for (const { name, ann, mobile } of champions) for (let n = 0; n < 10; n++) {
     const run = name + ' ' + n;
     const gs = new GameState(trace, ann);
     let still = 0, worst = 0, before = '', pillMoves = 0, pillsBefore = '';
+    let playerIdleRun = 0, playerIdleWorst = 0;
     for (let i = 0; i < 30000; i++) {
       gs.step();
       for (const g of gs.ghosts) if (g.direction === 'idle') { still++; }
@@ -758,11 +760,45 @@ async function main() {
       const pp = gs.pills.map(q => q.x + ',' + q.y).join(' ');
       if (pillsBefore && pp !== pillsBefore) pillMoves++;
       pillsBefore = pp;
+      if (mobile && gs.player.isActive) {
+        if (gs.player.direction === 'idle') playerIdleRun++;
+        else playerIdleRun = 0;
+        if (playerIdleRun > playerIdleWorst) playerIdleWorst = playerIdleRun;
+      }
     }
     assert(worst <= 100, 'live run ' + run + ': all ghosts stood still at tick ' + gs.tick);
     assert(still === 0, 'live run ' + run + ': a ghost was left without direction for ' + still + ' ticks');
     const eaten = gs.events.filter(e => e.type === 'pill_eaten').length;
     assert(pillMoves >= eaten - 1, 'live run ' + run + ': ' + eaten + ' pills eaten, only ' + pillMoves + ' moved');
+    if (mobile) assert(playerIdleWorst <= 100,
+      'live run ' + run + ': player idle for ' + playerIdleWorst + ' consecutive ticks');
+  }
+
+  // ================================================================
+  // 16. SLOW SCREEN: loop does not stall when frame dt > 4 game ticks
+  //   At 15 FPS, each frame = 66.7 ms ≈ 6.6 game ticks, so steps > 4.
+  //   Old code: if (steps > 4) accum = 0  → 0 ticks per frame → game freezes.
+  //   Fixed code: run min(steps,4) first, then discard leftover.
+  // ================================================================
+  section('16. Slow screen (15 FPS) does not freeze');
+  {
+    const DT = meta.dt;
+    const frameDt = 1 / 15;   // ~66.7 ms, well above 4 × DT ≈ 40.3 ms
+    const N_FRAMES = 10;
+    for (const { name, ann } of champions) {
+      const gs = new GameState(trace, ann);
+      let accum = 0;
+      for (let f = 0; f < N_FRAMES; f++) {
+        accum += frameDt;
+        const steps = Math.floor(accum / DT);
+        const run = Math.min(steps, 4);
+        for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
+        if (accum > DT) accum = 0;
+      }
+      assert(gs.tick >= N_FRAMES * 3,
+        name + ' slow screen (' + N_FRAMES + ' frames at 15 FPS): tick=' + gs.tick +
+        ', expected >=' + (N_FRAMES * 3));
+    }
   }
 
   // ================================================================

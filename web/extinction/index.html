@@ -126,7 +126,7 @@ function render(ctx, gs) {
   drawPlayer(ctx, gs.player, ts);
 }
 
-const BUILTIN_GENOME = "fixtures/nb4_flat_seed42/genome.json";
+const BUILTIN_GENOME = "fixtures/b1_lifetime/genome.json";
 
 async function loadChampionAnn() {
   try {
@@ -196,11 +196,9 @@ async function main() {
     lastTs = ts;
     const DT    = gs.meta.dt;
     const steps = Math.floor(accum / DT);
-    if (steps > 4) accum = 0;
-    else {
-      const run = Math.min(steps, 4);
-      for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
-    }
+    const run = Math.min(steps, 4);
+    for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
+    if (accum > DT) accum = 0;
     doRender();
     status.textContent = `playing — tick ${gs.tick}`;
     raf = requestAnimationFrame(loop);

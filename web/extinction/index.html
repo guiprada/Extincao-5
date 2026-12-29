@@ -126,19 +126,32 @@ function render(ctx, gs) {
   drawPlayer(ctx, gs.player, ts);
 }
 
+const BUILTIN_GENOME = "fixtures/nb4_flat_seed42/genome.json";
+
+async function loadChampionAnn() {
+  try {
+    const r = await fetch("champion/genome.json");
+    if (!r.ok) throw new Error("not found");
+    const data = await r.json();
+    return { ann: buildNetwork(data), source: "champion/genome.json" };
+  } catch (_) {
+    const data = await fetch(BUILTIN_GENOME).then(r => r.json());
+    return { ann: buildNetwork(data), source: BUILTIN_GENOME };
+  }
+}
+
 async function main() {
   const status = document.getElementById("status");
   const info   = document.getElementById("info");
   let gs, ctx;
   try {
-    const [trace, genomeData] = await Promise.all([
+    const [trace, { ann, source }] = await Promise.all([
       loadTrace("fixtures/full_trace/trace.json"),
-      fetch("fixtures/nb4_flat_seed42/genome.json").then(r => r.json()),
+      loadChampionAnn(),
     ]);
-    const ann = buildNetwork(genomeData);
     gs  = new GameState(trace, ann);
     ctx = setupCanvas(gs);
-    status.textContent = 'loaded';
+    status.textContent = source === BUILTIN_GENOME ? 'loaded (built-in champion)' : 'loaded (champion/genome.json)';
   } catch (e) {
     status.textContent = `error: ${e.message}`;
     return;

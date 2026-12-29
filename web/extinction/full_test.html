@@ -23,6 +23,8 @@
 import { buildNetwork } from './ann.js';
 import { Grid, Ghost, GameState } from './game.js';
 
+const LONG_SEEDS = [11, 12, 14];
+
 // ---- tiny test runner ----
 let passed = 0, failed = 0;
 const logEl = document.getElementById('log');
@@ -681,6 +683,60 @@ async function main() {
   }
 
   // ================================================================
+  // 14. LONG REPLAYS, SEVERAL SEEDS (tools/pack_trace.py)
+  //   Section 13's trace stops at the first eaten ghost. These go on for 8000
+  //   ticks, so they cover ghost respawn, pill end and relocation, and timers.
+  //   Every tick checks state, draws used, player, ghosts and pills, with
+  //   positions and flags. Replay stops at the first wrong tick of a seed.
+  // ================================================================
+  for (const seed of LONG_SEEDS) {
+    section('14. Long replay — seed ' + seed);
+    const lt = await (await fetch('fixtures/long_trace/seed' + seed + '.json')).json();
+    assert(lt.rows.length === 8000, 'seed ' + seed + ': 8000 ticks recorded');
+    const gs = new GameState(lt, ann);
+    gs._draws   = lt.random_draws;
+    gs._drawIdx = lt.meta.init_random_count;
+    const flag = b => (b ? 1 : 0);
+    for (let i = 0; i < lt.rows.length; i++) {
+      gs.step();
+      const got = [gs.ghostState[0], gs._drawIdx,
+                   gs.player.x, gs.player.y, flag(gs.player.isActive)];
+      for (const g of gs.ghosts) got.push(g.x, g.y, flag(g.isActive));
+      for (const q of gs.pills)  got.push(q.x, q.y, flag(q.inEffect));
+      const want = lt.rows[i];
+      const same = got.length === want.length && got.every((v, k) =>
+        typeof v === 'number' ? Math.abs(v - want[k]) <= 1e-3 : v === want[k]);
+      assert(same, 'seed ' + seed + ' tick ' + (i + 1) + ': got [' + got + '] expected [' + want + ']');
+      if (!same) break;
+    }
+  }
+
+  // ================================================================
+  // 15. LIVE PLAY (fresh random numbers, as on the page)
+  //   Nobody may stand still for good: ghosts always move on, pills relocate.
+  // ================================================================
+  section('15. Live play does not freeze');
+  for (let run = 0; run < 10; run++) {
+    const gs = new GameState(trace, ann);
+    let still = 0, worst = 0, before = '', pillMoves = 0, pillsBefore = '';
+    for (let i = 0; i < 30000; i++) {
+      gs.step();
+      for (const g of gs.ghosts) if (g.direction === 'idle') { still++; }
+      const now = gs.ghosts.map(g => g.x + ',' + g.y).join(' ');
+      worst = now === before ? worst + 1 : 0;
+      if (worst > 100) break;
+      before = now;
+      const pp = gs.pills.map(q => q.x + ',' + q.y).join(' ');
+      if (pillsBefore && pp !== pillsBefore) pillMoves++;
+      pillsBefore = pp;
+    }
+    assert(worst <= 100, 'live run ' + run + ': all ghosts stood still at tick ' + gs.tick);
+    assert(still === 0, 'live run ' + run + ': a ghost was left without direction for ' + still + ' ticks');
+    const eaten = gs.events.filter(e => e.type === 'pill_eaten').length;
+    assert(pillMoves >= eaten - 1, 'live run ' + run + ': ' + eaten + ' pills eaten, only ' + pillMoves + ' moved');
+  }
+
+  // ================================================================
   // DONE
   // ================================================================
   finish();
@@ -691,6 +747,7 @@ main().catch(err => {
     '<span class="fail">ERROR: ' + err.message + '</span>';
   document.getElementById('result').textContent = 'RESULT: 0 passed, 1 failed';
   console.error(err);
+  failed++;  // finish() rewrites RESULT; a crash must not read as 0 failed
   finish();
 });
 </script>

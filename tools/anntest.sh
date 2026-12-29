@@ -23,7 +23,7 @@ PAGE="${1:-test.html}"
 # make a run pass.
 case "$PAGE" in
   ghost_test.html) _DEFAULT_FLOOR=3013 ;;
-  full_test.html)  _DEFAULT_FLOOR=601  ;;
+  full_test.html)  _DEFAULT_FLOOR=24711 ;;
   *)               _DEFAULT_FLOOR=1650 ;;
 esac
 MIN_ASSERTIONS="${EXT5_MIN_ASSERTIONS:-${2:-$_DEFAULT_FLOOR}}"

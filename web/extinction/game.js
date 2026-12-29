@@ -257,7 +257,7 @@ export class Player {
     this._relayX = 0; this._relayY = 0;
     this._relayXCnt = 0; this._relayYCnt = 0;
     this._lastCx = -1; this._lastCy = -1;
-    this._enabledDirs = {};  // starts empty like Lua's _enabled_directions = {}
+    // _enabledDirs is NOT cleared: Lua's GridActor:reset keeps the previous life's.
     this.isActive = true;
   }
 
@@ -415,8 +415,7 @@ export class Pill {
     this._cx = 0; this._cy = 0;
     this.inEffect  = false;
     this.isActive  = true;
-    this._timer    = 0;
-    this._maxTimer = 0;
+    this._timer    = 0;  // effect time left
   }
 
   get x()     { return this._x; }
@@ -434,23 +433,16 @@ export class Pill {
 
   startEffect(pillEffectTime) {
     this.inEffect  = true;
-    this._timer    = 0;
-    this._maxTimer = pillEffectTime;
+    this._timer    = pillEffectTime;
   }
 
-  update(dt) {
-    if (this.inEffect) {
-      this._timer += dt;
-      if (this._timer >= this._maxTimer) {
-        this.inEffect = false;
-        this._timer   = 0;
-      }
-    }
-  }
 }
 
 // ---- GameState ----
 // Full live simulation matching extinction.lua update order exactly.
+// ghost_target_spread in conf/extinction.conf
+const TARGET_SPREAD = 5;
+
 export class GameState {
   constructor(trace, ann) {
     const meta   = trace.meta;
@@ -490,7 +482,6 @@ export class GameState {
     });
 
     this._ghostState      = trace.meta.init.ghost_state;
-    this._ghostStateTimer = 0;
     this._scatterTime     = meta.ghost_scatter_time;
     this._chaseTime       = meta.ghost_chase_time;
     this._pillEffectTime  = meta.pill_effect_time;
@@ -510,6 +501,8 @@ export class GameState {
     this._gotPill       = false;  // set when player eats pill; cleared when pill expires
     this._pillIsInEffect = false; // set on next tick after eating; cleared when pill expires
 
+    this._startStateTimer(this._scatterTime);
+
     // Draw replay: set _draws and _drawIdx from trace before running steps.
     this._draws   = null;
     this._drawIdx = 0;
@@ -525,11 +518,42 @@ export class GameState {
   get meta()               { return this._meta; }
   get catchCount()         { return this._catchCount; }
 
-  _nextDraw() {
+  // math.random(lo, hi): the recorded draw when replaying, a fresh one otherwise.
+  _nextDraw(lo, hi) {
     if (this._draws && this._drawIdx < this._draws.length) {
       return this._draws[this._drawIdx++];
     }
-    return Math.floor(Math.random() * this._invalidCells.length) + 1;
+    return lo + Math.floor(Math.random() * (hi - lo + 1));
+  }
+
+  _randomValidCell() {
+    return this._validCells[this._nextDraw(1, this._validCells.length) - 1];
+  }
+
+  // Scatter/chase countdown (qpd.timer). It remembers its last duration, which
+  // is what Lua reuses when a pill ends.
+  _startStateTimer(duration) {
+    this._stateDuration = duration;
+    this._stateTimeLeft = duration;
+  }
+
+  _setHome(ghost, homeIdx) {
+    const h = this._meta.ghost_homes[homeIdx - 1];
+    ghost._home = { x: h[0], y: h[1] };
+  }
+
+  // Ghost:reset(nil), used when an eaten ghost comes back. Draw order matters.
+  _respawnGhost(ghost) {
+    this._setHome(ghost, this._nextDraw(1, this._meta.ghost_homes.length));
+    ghost._targetOffset = this._nextDraw(-TARGET_SPREAD, TARGET_SPREAD);
+    const order = [1, 2, 3, 4];
+    for (let i = 0; i < 4; i++) {
+      const j = this._nextDraw(1, 4) - 1;
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    ghost._tryOrder = order;
+    const vc = this._randomValidCell();
+    ghost.reset(vc[0], vc[1], this._randomValidDirection(vc[0], vc[1]));
   }
 
   // One full simulation tick, mirroring Lua's gs.update(dt) exactly.
@@ -541,20 +565,20 @@ export class GameState {
     const p  = this._player;
 
     // ── Step 1: pillsPopulation:update(dt) ──
-    // Advance in-effect pill timers; on expiry → effect_off + relocate pill.
+    // Each actor is registered in the collision grid BEFORE it moves, so for the
+    // rest of the tick pills and ghosts are seen and touched at _gridCell.
     for (const pill of this._pills) {
+      pill._gridCell = { cellX: pill.cellX, cellY: pill.cellY };
       if (!pill.inEffect) continue;
-      pill._timer += dt;
-      if (pill._timer >= pill._maxTimer) {
-        pill.inEffect = false;
-        pill._timer   = 0;
-        this._gotPill = false;  // pill expired → clear got_pill
+      pill._timer -= dt;
+      if (pill._timer <= 0) {
+        this._gotPill = false;
         // Pill:reset() → new random valid cell + pixel offsets
-        const vc = this._validCells[Math.floor(Math.random() * this._validCells.length)];
+        const vc = this._randomValidCell();
         const c  = this._grid.cellToCenter(vc[0], vc[1]);
-        const offRange = Math.ceil(ts * 0.17);  // ceil(28*0.17)=5; range [-4,5) → [-4..4]
-        const ox = Math.floor(Math.random() * (offRange * 2)) - offRange + 1;
-        const oy = Math.floor(Math.random() * (offRange * 2)) - offRange + 1;
+        const lo = Math.ceil(-ts * 0.17), hi = Math.ceil(ts * 0.17);
+        const ox = this._nextDraw(lo, hi);
+        const oy = this._nextDraw(lo, hi);
         pill.reset(vc[0], vc[1], c.x + ox, c.y + oy);
       }
     }
@@ -564,24 +588,22 @@ export class GameState {
       // Pill eaten last tick → enter frightened this tick
       this._pillIsInEffect = true;
       this._ghostState = 'frightened';
-      // timer:stop() — suspend scatter/chase timer during frightened
-      this._applyDirectionReversal();  // flip all active ghosts
+      this._applyDirectionReversal();
     } else if (this._pillIsInEffect && !this._gotPill) {
-      // Pill expired in step 1 → back to scattering; NO direction flip
+      // Pill expired in step 1 → back to scattering; NO direction flip.
+      // Lua: timer:reset() with no argument reuses the last duration.
       this._pillIsInEffect = false;
       this._ghostState     = 'scattering';
-      this._ghostStateTimer = 0;
-    } else if (!this._pillIsInEffect) {
-      // Normal scatter ↔ chase cycle with direction flip on each transition
-      this._ghostStateTimer += dt;
-      if (this._ghostState === 'scattering' && this._ghostStateTimer >= this._scatterTime) {
-        this._ghostStateTimer -= this._scatterTime;
-        this._ghostState = 'chasing';
+      this._startStateTimer(this._stateDuration);
+    }
+    // The scatter/chase timer is stopped while a pill is in effect.
+    if (!this._pillIsInEffect) {
+      this._stateTimeLeft -= dt;
+      if (this._stateTimeLeft <= 0) {
+        const chase = this._ghostState === 'scattering';
+        this._ghostState = chase ? 'chasing' : 'scattering';
         this._applyDirectionReversal();
-      } else if (this._ghostState === 'chasing' && this._ghostStateTimer >= this._chaseTime) {
-        this._ghostStateTimer -= this._chaseTime;
-        this._ghostState = 'scattering';
-        this._applyDirectionReversal();
+        this._startStateTimer(chase ? this._chaseTime : this._scatterTime);
       }
     }
     // effectiveState = this._ghostState ('frightened' when pillIsInEffect=true)
@@ -589,31 +611,28 @@ export class GameState {
 
     // ── Step 5: GhostPopulation:update ──
     // For each ghost: if inactive → respawn; else collision check BEFORE movement → physics.
-    let playerCaught = false;
     const ghostsEatenThisTick = [];
 
     for (let i = 0; i < this._ghosts.length; i++) {
       const g = this._ghosts[i];
 
       if (!g.isActive) {
-        // Ghost was eaten/inactive → replace(): reset to random valid cell, skip physics.
-        const vc = this._validCells[Math.floor(Math.random() * this._validCells.length)];
-        g.reset(vc[0], vc[1], null);
+        // Eaten last tick → replaced now; not in the grid until its next update.
+        g._gridCell = null;
+        this._respawnGhost(g);
         continue;
       }
 
+      g._gridCell = { cellX: g.cellX, cellY: g.cellY };
+
       // Collision check BEFORE movement (uses x,y from end of previous tick).
       // Threshold = tilesize = 28px (matches Ghost._tilesize in Lua).
-      if (p.isActive) {
-        const dist = Math.hypot(p.x - g.x, p.y - g.y);
-        if (dist < ts) {
-          if (effectiveState === 'frightened') {
-            this.events.push({ tick: this._tick, type: 'ghost_eaten', ghostIdx: i });
-            ghostsEatenThisTick.push(i);  // deactivate after ghost finishes its physics
-          } else {
-            p.isActive   = false;
-            playerCaught = true;
-          }
+      // Lua does not check that the player is still active here.
+      if (Math.hypot(p.x - g.x, p.y - g.y) < ts) {
+        if (effectiveState === 'frightened') {
+          ghostsEatenThisTick.push(i);  // deactivate after ghost finishes its physics
+        } else {
+          p.isActive = false;
         }
       }
 
@@ -621,59 +640,50 @@ export class GameState {
       const playerCell = p.isActive ? { x: p.cellX, y: p.cellY } : null;
       const playerDir  = p.isActive ? p.direction : 'idle';
       g.update(dt, this._ghostSpeed, effectiveState, playerCell, playerDir,
-               () => this._nextDraw());
+               () => this._nextDraw(1, this._invalidCells.length));
     }
 
     // Deactivate eaten ghosts after their physics step completed.
-    for (const i of ghostsEatenThisTick) this._ghosts[i].isActive = false;
+    for (const i of ghostsEatenThisTick) this._eatGhost(i);
 
-    // ── Step 6a: Player respawn if caught (player_caught_callback + AutoPlayer:reset) ──
-    if (playerCaught) {
+    // ── Step 6: AutoPlayerPopulation:update ──
+    if (!p.isActive) {
+      // Caught (by a ghost this tick, or in its own move last tick) → replaced,
+      // and the new player does not move until the next tick.
       this._catchCount++;
       this.events.push({ tick: this._tick, type: 'player_caught' });
-      // player_caught_callback(): ghost_state='chasing', reset pills, reposition_ghosts()
-      this._ghostState     = 'chasing';
-      this._pillIsInEffect = false;
-      this._gotPill        = false;
-      this._ghostStateTimer = 0;
-      for (const pill of this._pills) { pill.inEffect = false; pill._timer = 0; }
-      // reposition_ghosts(): reset all ghosts to init home corners.
-      // Direction from get_random_valid_direction() → 1 draw per ghost (Lua order).
+      // player_caught_callback(): chasing + reposition_ghosts() (one draw each)
+      this._ghostState = 'chasing';
+      this._startStateTimer(this._chaseTime);
       const initGhosts = this._meta.init.ghosts;
       for (let j = 0; j < this._ghosts.length; j++) {
-        const ig = initGhosts[j];
-        const dirDraw = this._nextDraw();  // random(1, N) for valid dirs at home corner
-        const dir = this._ghostDirFromDraw(ig.cell_x, ig.cell_y, dirDraw);
-        this._ghosts[j].reset(ig.cell_x, ig.cell_y, dir);
+        const g = this._ghosts[j], ig = initGhosts[j], wasActive = g.isActive;
+        this._setHome(g, j + 1);
+        g.reset(ig.cell_x, ig.cell_y, this._randomValidDirection(ig.cell_x, ig.cell_y));
+        g.isActive = wasActive;  // reposition() does not revive an eaten ghost
       }
-      // AutoPlayer_NEAT:reset(nil): 1 draw for valid cell (after the 4 ghost draws)
-      const cellDraw = this._nextDraw();
-      const vc = this._validCells[(cellDraw - 1) % this._validCells.length];
+      const vc = this._randomValidCell();
       p.reset(vc[0], vc[1], 'idle');
-      p._nextDirection = 'idle';
-      p.isActive = true;
-    }
-
-    // ── Step 6b: AutoPlayer_NEAT:update (ANN + GridActor physics) ──
-    // Skipped on player-caught tick (the replaced player has no update() call this tick).
-    if (p.isActive && !playerCaught) {
-      const activeGhosts = this._ghosts
-        .filter(g => g.isActive)
-        .map(g => ({ cellX: g.cellX, cellY: g.cellY }));
-      const activePills = this._pills
-        .filter(pl => pl.isActive && !pl.inEffect)
-        .map(pl => ({ cellX: pl.cellX, cellY: pl.cellY }));
-      p.computeANN(activeGhosts, activePills, effectiveState, this._spl);
+    } else {
+      const seenGhosts = this._ghosts.map(g => g._gridCell).filter(Boolean);
+      const seenPills  = this._pills.map(pl => pl._gridCell);
+      p.computeANN(seenGhosts, seenPills, effectiveState, this._spl);
       p.update(dt, this._playerSpeed);
 
-      // Pill eating detection: grid:update_collision → cell-based collision.
+      // grid:update_collision(player): whatever is registered in the player's cell.
+      const here = c => c && c.cellX === p.cellX && c.cellY === p.cellY;
       for (const pill of this._pills) {
-        if (!pill.inEffect && pill.isActive &&
-            p.cellX === pill.cellX && p.cellY === pill.cellY) {
+        // Pill.pills_active is shared: one pill in effect disables them all.
+        if (here(pill._gridCell) && !this._pills.some(q => q.inEffect)) {
           this.events.push({ tick: this._tick, type: 'pill_eaten' });
           pill.startEffect(this._pillEffectTime);
           this._gotPill = true;  // step 2 of NEXT tick will trigger 'frightened'
         }
+      }
+      for (let i = 0; i < this._ghosts.length; i++) {
+        if (!here(this._ghosts[i]._gridCell)) continue;
+        if (effectiveState === 'frightened') this._eatGhost(i);
+        else p.isActive = false;  // replaced on the next tick
       }
     }
 
@@ -687,17 +697,17 @@ export class GameState {
     return this.stepWithSnapshot(null);
   }
 
-  // Compute ghost direction from a 1-indexed draw, mirroring get_random_valid_direction().
-  // Valid directions at (cx,cy) are built in Lua order: up,down,left,right (if not blocked).
-  // draw is the result of math.random(1, N) → index into that list.
-  _ghostDirFromDraw(cx, cy, draw) {
-    const dirs = [];
-    if (!this._grid.isBlocked(cx, cy - 1)) dirs.push('up');
-    if (!this._grid.isBlocked(cx, cy + 1)) dirs.push('down');
-    if (!this._grid.isBlocked(cx - 1, cy)) dirs.push('left');
-    if (!this._grid.isBlocked(cx + 1, cy)) dirs.push('right');
-    if (dirs.length === 0) return 'idle';
-    return dirs[(draw - 1) % dirs.length];
+  _eatGhost(i) {
+    if (!this._ghosts[i].isActive) return;
+    this._ghosts[i].isActive = false;
+    this.events.push({ tick: this._tick, type: 'ghost_eaten', ghostIdx: i });
+  }
+
+  // grid:get_random_valid_direction(): open directions in up,down,left,right order.
+  _randomValidDirection(cx, cy) {
+    const open = this._grid.enabledDirections(cx, cy);
+    const dirs = DIR_NAMES.filter(d => open[d]);
+    return dirs[this._nextDraw(1, dirs.length) - 1];
   }
 
   // Reverse all active ghost directions (for state transitions with flip).
@@ -706,9 +716,7 @@ export class GameState {
       if (!ghost.isActive) continue;
       const rev = OPPOSITE[ghost._direction];
       if (rev) {
-        ghost._direction     = rev;
-        ghost._alreadyCentered = false;
-        ghost._debounce      = false;
+        ghost._direction = rev;  // Lua's flip_direction touches nothing else
       }
     }
   }
@@ -719,17 +727,21 @@ export class GameState {
     for (let i = 0; i < this._ghosts.length; i++) {
       const g = initGhosts[i];
       this._ghosts[i].reset(g.cell_x, g.cell_y, g.direction);
+      this._setHome(this._ghosts[i], g.home);
+      this._ghosts[i]._targetOffset = g.target_offset;
+      this._ghosts[i]._tryOrder     = g.try_order;
     }
     const ip = meta.init.player;
     this._player.reset(ip.cell_x, ip.cell_y, ip.direction);
     this._player._nextDirection = ip.direction;
+    this._player._enabledDirs = {};
     const initPills = meta.init.pills;
     for (let i = 0; i < this._pills.length; i++) {
       const p = initPills[i];
       this._pills[i].reset(p.cell_x, p.cell_y, p.x, p.y);
     }
     this._ghostState      = meta.init.ghost_state;
-    this._ghostStateTimer = 0;
+    this._startStateTimer(this._scatterTime);
     this._gotPill         = false;
     this._pillIsInEffect  = false;
     this._tick            = 0;

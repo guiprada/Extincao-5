@@ -83,7 +83,10 @@ qpd.fonts.load(qpd.files.fonts_conf)
 --   - nb4_flat ANN mode (17 inputs) to match the fixture genome
 --   - huge random_init so replacement always uses reset() path
 -- ============================================================
-_BATCH_SEED = 42
+-- Optional: luajit tools/export_full_trace.lua SEED TICKS PATH records exactly
+-- TICKS ticks, past the first eaten ghost (respawn, pill relocation).
+local ARG_SEED, ARG_TICKS, ARG_PATH = tonumber(arg[1]), tonumber(arg[2]), arg[3]
+_BATCH_SEED = ARG_SEED or 42
 _BATCH_CONF = {
     autoplayer_initial_random_population_size = 999999,
     ghost_initial_random_population_size   = 999999,
@@ -293,7 +296,7 @@ local init_snap = snap_all()
 -- Step 8: Run game loop
 -- Stop when all 6 event types are seen, up to MAX_TICKS.
 -- ============================================================
-local MAX_TICKS  = 50000
+local MAX_TICKS  = ARG_TICKS or 50000
 local N_CAUGHT   = 5  -- also keep a minimum so test has catches to assert
 
 local dt = gs.max_dt
@@ -371,7 +374,7 @@ for tick = 1, MAX_TICKS do
     local all_seen = (n_caught >= 1 and n_ghost_eaten >= 1 and n_pill_eaten >= 1
                       and (n_chasing or 0) >= 1 and (n_frightened or 0) >= 1)
     -- Also stop after N_CAUGHT catches to keep traces manageable
-    if all_seen and n_caught >= N_CAUGHT then break end
+    if not ARG_TICKS and all_seen and n_caught >= N_CAUGHT then break end
 end
 
 io.stderr:write(string.format("[export] ticks=%d  player_caught=%d  ghost_eaten=%d  pill_eaten=%d  chasing_ticks=%d  frightened_ticks=%d  draws=%d  init_draws=%d\n",
@@ -496,14 +499,14 @@ end
 local outdir = "web/extinction/fixtures/full_trace"
 os.execute('mkdir -p "' .. outdir .. '"')
 
-local path = outdir .. "/trace.json"
+local path = ARG_PATH or (outdir .. "/trace.json")
 local fh = assert(io.open(path, "w"), "cannot write " .. path)
 
 fh:write('{\n')
 
 -- meta
 fh:write('  "meta":{\n')
-fh:write(string.format('    "seed":%d,\n', 42))
+fh:write(string.format('    "seed":%d,\n', _BATCH_SEED))
 fh:write(string.format('    "dt":%s,\n', enc_number(dt)))
 fh:write(string.format('    "player_speed":%s,\n', enc_number(gs.autoplayer_speed_factor * gs.tilesize_adjusted_speed)))
 fh:write(string.format('    "ghost_speed":%s,\n', enc_number(gs.ghost_speed_factor * gs.tilesize_adjusted_speed)))

@@ -502,17 +502,23 @@ export class GameState {
   get pills()       { return this._pills; }
   get grid()        { return this._grid; }
   get meta()        { return this._meta; }
+  get catchCount()  { return this._catchCount; }
+
+  get effectiveGhostState() {
+    if (this._pills.some(pl => pl.inEffect)) return "frightened";
+    return this._ghostState;
+  }
 
   step() {
     this._tick++;
     const dt = this._dt;
     const p  = this._player;
-    const gs = this._ghostState;
 
-    // --- pill timer ---
+    // --- pill timers ---
     for (const pill of this._pills) pill.update(dt);
 
-    // --- ghost state timer ---
+    // --- ghost state timer (scatter ↔ chase cycle; frightened → scatter when pill expires) ---
+    const gs = this._ghostState;
     this._ghostStateTimer += dt;
     if (gs === "scattering" && this._ghostStateTimer >= this._scatterTime) {
       this._ghostStateTimer -= this._scatterTime;
@@ -520,16 +526,22 @@ export class GameState {
     } else if (gs === "chasing" && this._ghostStateTimer >= this._chaseTime) {
       this._ghostStateTimer -= this._chaseTime;
       this._ghostState = "scattering";
-    }
-    // frightened overrides until pill effect ends (handled below)
-
-    // --- determine effective ghost state ---
-    let effectiveState = this._ghostState;
-    for (const pill of this._pills) {
-      if (pill.inEffect) { effectiveState = "frightened"; break; }
+    } else if (gs === "frightened" && !this._pills.some(pl => pl.inEffect)) {
+      // pill effect expired → back to scattering
+      this._ghostState = "scattering";
+      this._ghostStateTimer = 0;
     }
 
-    // --- player ANN ---
+    const effectiveState = this.effectiveGhostState;
+
+    // --- ghost physics (runs BEFORE player ANN so ANN sees post-movement ghost cells) ---
+    for (const ghost of this._ghosts) {
+      ghost.update(dt, this._ghostSpeed, effectiveState, {
+        x: p.cellX, y: p.cellY,
+      }, p.direction);
+    }
+
+    // --- player ANN (after ghosts have moved) ---
     const activeGhosts = this._ghosts.filter(g => g.isActive).map(g => ({
       cellX: g.cellX, cellY: g.cellY,
     }));
@@ -537,13 +549,6 @@ export class GameState {
       cellX: pl.cellX, cellY: pl.cellY,
     }));
     p.computeANN(activeGhosts, activePills, effectiveState, this._spl);
-
-    // --- ghost physics ---
-    for (const ghost of this._ghosts) {
-      ghost.update(dt, this._ghostSpeed, effectiveState, {
-        x: p.cellX, y: p.cellY,
-      }, p.direction);
-    }
 
     // --- player physics ---
     p.update(dt, this._playerSpeed);
@@ -559,13 +564,16 @@ export class GameState {
           if (effectiveState === "frightened") {
             this.events.push({ tick: this._tick, type: "ghost_eaten", ghostIdx: i });
             g.isActive = false;
-            // respawn ghost at random valid cell
             const vc = this._validCells[Math.floor(Math.random() * this._validCells.length)];
             g.reset(vc[0], vc[1], "idle");
           } else {
             this.events.push({ tick: this._tick, type: "player_caught" });
             p.isActive = false;
             this._catchCount++;
+            // reset ghost state on capture (ghost_state_reset_on_autoplayer_capture = true)
+            this._ghostState = "scattering";
+            this._ghostStateTimer = 0;
+            for (const pill of this._pills) { pill.inEffect = false; pill._timer = 0; }
           }
           break;
         }
@@ -575,7 +583,8 @@ export class GameState {
     // pill-player collision
     if (p.isActive) {
       for (const pill of this._pills) {
-        if (!pill.inEffect && Math.hypot(p.x - pill.x, p.y - pill.y) < this._meta.tilesize) {
+        if (!pill.inEffect && pill.isActive &&
+            Math.hypot(p.x - pill.x, p.y - pill.y) < this._meta.tilesize) {
           this.events.push({ tick: this._tick, type: "pill_eaten" });
           pill.startEffect(this._pillEffectTime);
           this._ghostState = "frightened";

@@ -8,8 +8,8 @@
 --   lua run_batch.lua batches/battery_3.lua
 --   lua run_batch.lua batches/battery_3.lua   (parallel = true for speed)
 
-local N_PLAYERS_NEAT  = 500   -- NEAT converges slower; more budget
-local N_PLAYERS_FIXED = 300
+local N_PLAYERS_NEAT  = 3000  -- equal budget for a fair A/B comparison
+local N_PLAYERS_FIXED = 3000
 
 -- ── NEAT population settings (from paper's take_1_neat) ──────────────────────
 
@@ -29,7 +29,7 @@ local NEAT = {
 	autoplayer_neat_add_link_chance                   = 0.02,
 	autoplayer_neat_loopback_link_chance              = 0.05,
 	autoplayer_neat_randon_weight_reset_on_crossover_chance = 0,
-	autoplayer_initial_random_population_size         = 1000,
+	autoplayer_initial_random_population_size         = 300,  -- must be < N_PLAYERS_NEAT so evolution starts
 	autoplayer_population_history_size                = 300,
 }
 
@@ -37,7 +37,7 @@ local NEAT = {
 
 local FIXED = {
 	autoplayer_neat_enable                    = false,
-	autoplayer_initial_random_population_size = 3000,
+	autoplayer_initial_random_population_size = 300,  -- must be < N_PLAYERS_FIXED so evolution starts
 	autoplayer_population_history_size        = 300,
 }
 

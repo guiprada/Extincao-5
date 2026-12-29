@@ -42,10 +42,10 @@ python3 -m http.server "$PORT" --bind 127.0.0.1 --directory web/extinction >/dev
 SRV=$!
 
 for _ in $(seq 1 50); do
-	curl -sf -o /dev/null "http://127.0.0.1:$PORT/" && break
+	curl -sf -o /dev/null "http://127.0.0.1:$PORT/$PAGE" && break
 	sleep 0.1
 done
-curl -sf -o /dev/null "http://127.0.0.1:$PORT/" || {
+curl -sf -o /dev/null "http://127.0.0.1:$PORT/$PAGE" || {
 	echo "static server never came up on port $PORT" >&2; exit 2; }
 
 "$BIN" --headless --no-sandbox --disable-gpu \

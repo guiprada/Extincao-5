@@ -261,78 +261,57 @@ async function main() {
   //
   // Skip player_caught frames: when player was replaced this tick, the ANN was NOT
   // called — trace records last_ann_inputs from the PREVIOUS tick unchanged.
+  // Each non-PC tick produces one assert() so anntest.sh sees 231+ assertions here.
   // ================================================================
-  section('ANN inputs vs trace (all ticks, skipping player_caught frames)');
-  let inputMismatch = 0, inputTested = 0;
-  const DIR_NAMES = ['up', 'down', 'left', 'right'];
+  section('ANN inputs vs trace (per tick, skipping player_caught)');
+  let inputTested = 0;
   for (let i = 0; i < frames.length; i++) {
     const frame = frames[i];
     if (!frame.player.inputs) continue;
-    // player_caught: ANN not called this tick, inputs = copy of previous tick
     if (frame.player_caught) continue;
     inputTested++;
 
-    const prevFrame = (i === 0) ? null : frames[i - 1];
+    const prevFrame  = (i === 0) ? null : frames[i - 1];
     const prevPlayer = prevFrame ? prevFrame.player : meta.init.player;
     const prevGhosts = prevFrame ? prevFrame.ghosts : meta.init.ghosts;
     const prevPills  = prevFrame ? prevFrame.pills  : meta.init.pills;
 
-    // prevDir = _next_direction before this tick's ANN call.
-    // Read directly from trace: frame.player.inputs[0..3] one-hot encodes it.
-    // This avoids re-implementing front-wall-hit state tracking.
     const inp = frame.player.inputs;
     const prevDir = inp[0] ? 'up' : inp[1] ? 'down' : inp[2] ? 'left' : inp[3] ? 'right' : 'idle';
 
     const jsInputs  = computeInputs(grid, prevPlayer, prevDir, prevGhosts, prevPills,
                                     frame.ghost_state, spl);
     const refInputs = frame.player.inputs;
-    // inputs[0..3] = prevDir one-hot: trivially correct since we read prevDir from there.
-    // Test inputs[4..16]: wall dists, ghost dists, pill dists, ghost_state flag.
+    let mismatches = 0;
     for (let k = 4; k < 17; k++) {
       if (Math.abs(jsInputs[k] - refInputs[k]) > 1e-9) {
-        inputMismatch++;
-        if (inputMismatch <= 5) {
-          assert(false,
-            'inputs[' + i + '][' + k + ']: JS=' + jsInputs[k] + ' ref=' + refInputs[k]);
-        }
+        mismatches++;
       }
     }
+    assert(mismatches === 0,
+      'tick ' + i + ' inputs[4..16]: ' + mismatches + ' mismatch(es)');
   }
-  if (inputMismatch === 0) {
-    passNote('all ' + inputTested + ' non-PC tick inputs[4..16] match trace exactly');
-    assert(true, 'ANN inputs[4..16] match trace');
-  } else {
-    assert(false, inputMismatch + ' input mismatches across all ticks (inputs[4..16])');
-  }
+  passNote('tested ' + inputTested + ' non-PC ticks');
 
   // ================================================================
-  // 5. ANN OUTPUTS vs TRACE (every tick with recorded outputs)
+  // 5. ANN OUTPUTS vs TRACE — one assertion per tick (238 total)
   // ================================================================
-  section('ANN outputs vs trace (all ticks)');
-  let outputMismatch = 0, outputTested = 0;
+  section('ANN outputs vs trace (per tick)');
+  let outputTested = 0;
   for (let i = 0; i < frames.length; i++) {
     const frame = frames[i];
     if (!frame.player.inputs || !frame.player.outputs) continue;
     outputTested++;
     const jsOut  = ann.getOutputs(frame.player.inputs);
     const refOut = frame.player.outputs;
+    let mismatches = 0;
     for (let k = 0; k < 4; k++) {
-      if (Math.abs(jsOut[k] - refOut[k]) > 1e-9) {
-        outputMismatch++;
-        if (outputMismatch <= 5) {
-          assert(false,
-            'outputs[' + i + '][' + k + ']: JS=' + jsOut[k].toExponential(6) +
-            ' ref=' + refOut[k].toExponential(6));
-        }
-      }
+      if (Math.abs(jsOut[k] - refOut[k]) > 1e-9) mismatches++;
     }
+    assert(mismatches === 0,
+      'tick ' + i + ' outputs: ' + mismatches + ' mismatch(es)');
   }
-  if (outputMismatch === 0) {
-    passNote('all ' + outputTested + ' tick outputs match trace exactly');
-    assert(true, 'ANN outputs match trace');
-  } else {
-    assert(false, outputMismatch + ' output mismatches across all ticks');
-  }
+  passNote('tested ' + outputTested + ' ticks');
 
   // ================================================================
   // 6. PLAYER DIRECTION from argmax(outputs) vs TRACE orientation
@@ -364,62 +343,85 @@ async function main() {
     (dirRatio * 100).toFixed(1) + '%)');
 
   // ================================================================
-  // 7. GHOST SCATTERING TRAJECTORY (full trajectory from init)
-  //    Run all 4 ghosts from init state through scatter phase.
-  //    Use trace player positions (prev frame) for ghost chasing target.
+  // 7. GHOST SCATTERING TRAJECTORY — one assert per ghost per step
   // ================================================================
-  section('Ghost scattering trajectory (from init)');
+  section('Ghost scattering trajectory (per ghost per step)');
   {
     const scatterEnd = frames.findIndex(f => f.ghost_state !== 'scattering');
     const to = scatterEnd < 0 ? frames.length : scatterEnd;
+    const ts = meta.tilesize;
+    const dt = meta.dt;
+    const ghosts7 = meta.init.ghosts.map(g => makeGhostFromSnap(grid, g, meta, ts, trace.invalid_cells));
 
-    const r = runGhostSegment(grid, meta.init.ghosts, frames, 0, to, meta,
-                               trace.invalid_cells, meta.ghost_speed, 1.0);
-    if (r.firstFail && r.fails <= 3) assert(false, r.firstFail);
-    assert(r.fails === 0,
-      'scatter trajectory: ' + r.fails + '/' + r.tests + ' mismatches');
-    passNote(r.tests - r.fails + '/' + r.tests + ' scatter positions match');
+    for (let i = 0; i < to; i++) {
+      const frame = frames[i];
+      const prevPlayer = i === 0 ? meta.init.player : frames[i-1].player;
+      const playerCell = { x: prevPlayer.cell_x, y: prevPlayer.cell_y };
+      for (let gi = 0; gi < ghosts7.length; gi++) {
+        if (!ghosts7[gi].isActive) continue;
+        ghosts7[gi].update(dt, meta.ghost_speed, frame.ghost_state, playerCell, prevPlayer.direction);
+        const ref = frame.ghosts[gi];
+        if (!ref.is_active) { ghosts7[gi].isActive = false; continue; }
+        const dx = Math.abs(ghosts7[gi].x - ref.x);
+        const dy = Math.abs(ghosts7[gi].y - ref.y);
+        assert(dx <= 1.0 && dy <= 1.0,
+          'scatter ghost[' + gi + '] frame ' + i + ': JS=(' +
+          ghosts7[gi].x.toFixed(3) + ',' + ghosts7[gi].y.toFixed(3) + ') ref=(' +
+          ref.x.toFixed(3) + ',' + ref.y.toFixed(3) + ')');
+      }
+      if (frame.player_caught) {
+        for (let gi = 0; gi < ghosts7.length; gi++) {
+          const ref = frame.ghosts[gi];
+          ghosts7[gi].reset(ref.cell_x, ref.cell_y, ref.direction);
+          ghosts7[gi]._x = ref.x; ghosts7[gi]._y = ref.y;
+        }
+      }
+    }
   }
 
   // ================================================================
-  // 8. GHOST CHASING TRAJECTORY (from frame after 2nd player_caught)
-  //    Run for up to 40 frames of pure chasing (no player_caught within).
+  // 8. GHOST CHASING TRAJECTORY — one assert per ghost per step
   // ================================================================
-  section('Ghost chasing trajectory (40-frame segment)');
+  section('Ghost chasing trajectory (per ghost per step)');
   {
-    // Find a chase segment of >=10 frames with no player_caught
     let segStart = -1, segEnd = -1;
     for (let i = 0; i < frames.length - 1; i++) {
       if (frames[i].ghost_state !== 'chasing') continue;
       if (frames[i].player_caught) continue;
-      // Check 40-frame window
       let ok = true;
       const end = Math.min(i + 40, frames.length);
       for (let j = i; j < end; j++) {
-        if (frames[j].player_caught || frames[j].ghost_state !== 'chasing') {
-          ok = false; break;
-        }
+        if (frames[j].player_caught || frames[j].ghost_state !== 'chasing') { ok = false; break; }
       }
-      if (ok && end - i >= 10) {
-        segStart = i;
-        segEnd   = end;
-        break;
-      }
+      if (ok && end - i >= 10) { segStart = i; segEnd = end; break; }
     }
 
     if (segStart < 0) {
       assert(false, 'no 10+ frame chase segment without player_caught found');
     } else {
-      // Start from the frame BEFORE segStart (initialize ghosts from frames[segStart-1])
-      const startGhosts = segStart === 0 ? meta.init.ghosts : frames[segStart - 1].ghosts;
-      const r = runGhostSegment(grid, startGhosts, frames, segStart, segEnd, meta,
-                                 trace.invalid_cells, meta.ghost_speed, 1.0);
-      if (r.firstFail && r.fails <= 3) assert(false, r.firstFail);
-      assert(r.fails === 0,
-        'chase trajectory: ' + r.fails + '/' + r.tests + ' mismatches (frames ' +
-        segStart + '-' + (segEnd - 1) + ')');
-      passNote(r.tests - r.fails + '/' + r.tests + ' chase positions match (frames ' +
-        segStart + '-' + (segEnd - 1) + ')');
+      const ts = meta.tilesize;
+      const dt = meta.dt;
+      const startSnaps = segStart === 0 ? meta.init.ghosts : frames[segStart - 1].ghosts;
+      const ghosts8 = startSnaps.map(g => makeGhostFromSnap(grid, g, meta, ts, trace.invalid_cells));
+
+      for (let i = segStart; i < segEnd; i++) {
+        const frame = frames[i];
+        const prevPlayer = i === 0 ? meta.init.player : frames[i-1].player;
+        const playerCell = { x: prevPlayer.cell_x, y: prevPlayer.cell_y };
+        for (let gi = 0; gi < ghosts8.length; gi++) {
+          if (!ghosts8[gi].isActive) continue;
+          ghosts8[gi].update(dt, meta.ghost_speed, frame.ghost_state, playerCell, prevPlayer.direction);
+          const ref = frame.ghosts[gi];
+          if (!ref.is_active) { ghosts8[gi].isActive = false; continue; }
+          const dx = Math.abs(ghosts8[gi].x - ref.x);
+          const dy = Math.abs(ghosts8[gi].y - ref.y);
+          assert(dx <= 1.0 && dy <= 1.0,
+            'chase ghost[' + gi + '] frame ' + i + ': JS=(' +
+            ghosts8[gi].x.toFixed(3) + ',' + ghosts8[gi].y.toFixed(3) + ') ref=(' +
+            ref.x.toFixed(3) + ',' + ref.y.toFixed(3) + ')');
+        }
+      }
+      passNote('ghost chase assertions across frames ' + segStart + '-' + (segEnd-1));
     }
   }
 

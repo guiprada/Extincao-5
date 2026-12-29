@@ -17,4 +17,5 @@ data_analysis/__pycache__/
 .vscode/
 
 # ---- local binaries (not committed) ----
-lua/luajit
+lua/
+batch_*.log

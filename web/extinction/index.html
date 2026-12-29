@@ -33,10 +33,11 @@
 
 <script type="module">
 import { GameState, loadTrace } from "./game.js";
+import { buildNetwork }         from "./ann.js";
 
 const SCALE = 1;
 
-const GHOST_COLORS = ["#ff4444", "#ff88cc", "#44ddff", "#ffaa44"];  // R G B O
+const GHOST_COLORS = ["#ff4444", "#ff88cc", "#44ddff", "#ffaa44"];
 const GHOST_FRIGHT = "#4444ff";
 const PLAYER_COLOR = "#ffdd00";
 const PILL_COLOR   = "#ffffff";
@@ -56,33 +57,25 @@ function drawMap(ctx, gs) {
   const { tilesize } = gs.meta;
   const ts = tilesize * SCALE;
   const grid = gs.grid;
-  for (let cy = 0; cy < grid.length; cy++) {
-    for (let cx = 0; cx < grid[cy].length; cx++) {
-      ctx.fillStyle = grid[cy][cx] ? WALL_COLOR : OPEN_COLOR;
+  for (let cy = 0; cy < grid._g.length; cy++) {
+    for (let cx = 0; cx < grid._g[cy].length; cx++) {
+      ctx.fillStyle = grid._g[cy][cx] ? WALL_COLOR : OPEN_COLOR;
       ctx.fillRect(cx * ts, cy * ts, ts, ts);
     }
   }
 }
 
 function drawPill(ctx, pill, ts) {
-  if (!pill.is_active) return;
-  const r = pill.in_effect ? ts * 0.35 : ts * 0.18;
-  ctx.fillStyle = pill.in_effect ? PILL_ACTIVE : PILL_COLOR;
+  if (!pill.isActive) return;
+  const r = pill.inEffect ? ts * 0.35 : ts * 0.18;
+  ctx.fillStyle = pill.inEffect ? PILL_ACTIVE : PILL_COLOR;
   ctx.beginPath();
   ctx.arc(pill.x * SCALE, pill.y * SCALE, r * SCALE, 0, 2 * Math.PI);
   ctx.fill();
-  if (pill.in_effect) {
-    ctx.strokeStyle = "#aaffaa88";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(pill.x * SCALE, pill.y * SCALE, r * SCALE * 1.4, 0, 2 * Math.PI);
-    ctx.stroke();
-    ctx.lineWidth = 1;
-  }
 }
 
 function drawGhost(ctx, ghost, colorIdx, frightened, ts) {
-  if (!ghost.is_active) return;
+  if (!ghost.isActive) return;
   const r  = ts * 0.4 * SCALE;
   const px = ghost.x * SCALE;
   const py = ghost.y * SCALE;
@@ -98,7 +91,6 @@ function drawGhost(ctx, ghost, colorIdx, frightened, ts) {
   }
   ctx.closePath();
   ctx.fill();
-  // direction dot
   const D = { up:{dx:0,dy:-1}, down:{dx:0,dy:1}, left:{dx:-1,dy:0}, right:{dx:1,dy:0}, idle:{dx:0,dy:0} };
   const d = D[ghost.direction] || D.idle;
   ctx.fillStyle = frightened ? "#88aaff88" : "#fff8";
@@ -108,13 +100,13 @@ function drawGhost(ctx, ghost, colorIdx, frightened, ts) {
 }
 
 function drawPlayer(ctx, player, ts) {
-  if (!player.is_active) return;
+  if (!player.isActive) return;
   const r  = ts * 0.38 * SCALE;
   const px = player.x * SCALE;
   const py = player.y * SCALE;
   const D = { up:-Math.PI/2, down:Math.PI/2, left:Math.PI, right:0, idle:0 };
   const angle = D[player.direction] ?? D[player.orientation] ?? 0;
-  const mouth = 0.25;  // radians half-mouth
+  const mouth = 0.25;
   ctx.fillStyle = PLAYER_COLOR;
   ctx.beginPath();
   ctx.moveTo(px, py);
@@ -126,16 +118,12 @@ function drawPlayer(ctx, player, ts) {
 function render(ctx, gs) {
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   drawMap(ctx, gs);
-  const f = gs.frame;
   const ts = gs.meta.tilesize;
-  const frightened = f.ghost_state === "frightened";
-  for (let i = 0; i < f.pills.length; i++) {
-    drawPill(ctx, f.pills[i], ts);
-  }
-  for (let i = 0; i < f.ghosts.length; i++) {
-    drawGhost(ctx, f.ghosts[i], i, frightened, ts);
-  }
-  drawPlayer(ctx, f.player, ts);
+  const frightened = gs.effectiveGhostState === "frightened";
+  for (const pill of gs.pills)   drawPill(ctx, pill, ts);
+  for (let i = 0; i < gs.ghosts.length; i++)
+    drawGhost(ctx, gs.ghosts[i], i, frightened, ts);
+  drawPlayer(ctx, gs.player, ts);
 }
 
 async function main() {
@@ -143,8 +131,12 @@ async function main() {
   const info   = document.getElementById("info");
   let gs, ctx;
   try {
-    const trace = await loadTrace("fixtures/full_trace/trace.json");
-    gs  = new GameState(trace);
+    const [trace, genomeData] = await Promise.all([
+      loadTrace("fixtures/full_trace/trace.json"),
+      fetch("fixtures/nb4_flat_seed42/genome.json").then(r => r.json()),
+    ]);
+    const ann = buildNetwork(genomeData);
+    gs  = new GameState(trace, ann);
     ctx = setupCanvas(gs);
     status.textContent = `trace loaded — ${gs.meta.n_ticks} ticks`;
   } catch (e) {
@@ -159,18 +151,15 @@ async function main() {
 
   function doRender() {
     render(ctx, gs);
-    const f = gs.frame;
+    const p = gs.player;
     info.textContent =
       `tick ${gs.tick + 1}  ` +
-      `state ${f.ghost_state}  ` +
+      `state ${gs.effectiveGhostState}  ` +
       `caught ${gs.catchCount}  ` +
-      `player (${f.player.cell_x},${f.player.cell_y}) dir ${f.player.direction}`;
+      `player (${p.cellX},${p.cellY}) dir ${p.direction}`;
   }
 
-  function step() {
-    gs.step();
-    doRender();
-  }
+  function step() { gs.step(); doRender(); }
 
   function resetState() {
     gs.reset();
@@ -192,27 +181,22 @@ async function main() {
     if (!playing) return;
     if (lastTs !== null) accum += (ts - lastTs) / 1000;
     lastTs = ts;
-
     const DT    = gs.meta.dt;
-    // Guard against spiral-of-death if tab was hidden
     const steps = Math.floor(accum / DT);
     if (steps > 4) accum = 0;
     else {
       const run = Math.min(steps, 4);
       for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
     }
-
     doRender();
     status.textContent = `playing — tick ${gs.tick + 1} / ${gs.meta.n_ticks}`;
     raf = requestAnimationFrame(loop);
   }
 
   document.getElementById("btn-play").addEventListener("click", () => {
-    if (playing) {
-      stopPlay();
-    } else {
-      playing = true;
-      lastTs  = null;
+    if (playing) { stopPlay(); }
+    else {
+      playing = true; lastTs = null;
       document.getElementById("btn-play").textContent = "⏸ Pause";
       document.getElementById("btn-step").disabled = true;
       raf = requestAnimationFrame(loop);

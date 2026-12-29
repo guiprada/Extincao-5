@@ -27,6 +27,15 @@
   <button id="btn-play">▶ Play</button>
   <button id="btn-step">Step →</button>
   <button id="btn-reset">⟳ Reset</button>
+  <label for="sel-speed" style="color:#888;font-size:12px;margin-left:.5rem">Speed:</label>
+  <select id="sel-speed" style="background:#222;color:#ddd;border:1px solid #444;padding:.3rem .5rem;border-radius:3px;font-size:13px;cursor:pointer">
+    <option value="0.25">¼×</option>
+    <option value="0.5">½×</option>
+    <option value="1" selected>1×</option>
+    <option value="2">2×</option>
+    <option value="4">4×</option>
+    <option value="8">8×</option>
+  </select>
 </div>
 <div id="status">loading…</div>
 <div id="info"></div>
@@ -161,6 +170,7 @@ async function main() {
   let raf     = null;
   let lastTs  = null;
   let accum   = 0;
+  let speed   = 1;
 
   function doRender() {
     render(ctx, gs);
@@ -192,11 +202,12 @@ async function main() {
 
   function loop(ts) {
     if (!playing) return;
-    if (lastTs !== null) accum += (ts - lastTs) / 1000;
+    if (lastTs !== null) accum += (ts - lastTs) / 1000 * speed;
     lastTs = ts;
     const DT    = gs.meta.dt;
+    const maxPerFrame = Math.max(4, Math.ceil(speed * 4));
     const steps = Math.floor(accum / DT);
-    const run = Math.min(steps, 4);
+    const run = Math.min(steps, maxPerFrame);
     for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
     if (accum > DT) accum = 0;
     doRender();
@@ -220,6 +231,10 @@ async function main() {
   document.getElementById("btn-reset").addEventListener("click", () => {
     stopPlay();
     resetState();
+  });
+  document.getElementById("sel-speed").addEventListener("change", e => {
+    speed = parseFloat(e.target.value);
+    accum = 0;  // prevent tick jump when changing speed
   });
 
   doRender();

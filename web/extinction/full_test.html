@@ -845,6 +845,63 @@ async function main() {
   }
 
   // ================================================================
+  // 18. SPEED CONTROL — tick advances proportionally to speed multiplier.
+  //   Same loop formula as index.html:
+  //     accum += frameDt * speed
+  //     maxPerFrame = max(4, ceil(speed * 4))
+  //     run = min(floor(accum/DT), maxPerFrame)
+  // ================================================================
+  section('18. Speed control — proportional tick advancement');
+  {
+    const DT = meta.dt;
+    const { ann: speedAnn } = champions[0];
+    const N_FRAMES = 20;
+    const frameDt60 = 1 / 60;
+    const speedTicks = {};
+
+    for (const sp of [0.25, 1, 4, 8]) {
+      const gs = new GameState(trace, speedAnn);
+      let accum = 0;
+      for (let f = 0; f < N_FRAMES; f++) {
+        accum += frameDt60 * sp;
+        const maxPerFrame = Math.max(4, Math.ceil(sp * 4));
+        const steps = Math.floor(accum / DT);
+        const run = Math.min(steps, maxPerFrame);
+        for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
+        if (accum > DT) accum = 0;
+      }
+      speedTicks[sp] = gs.tick;
+    }
+
+    assert(speedTicks[4] >= speedTicks[1] * 2,
+      'speed 4× (' + speedTicks[4] + ' ticks) should be ≥2× speed 1× (' + speedTicks[1] + ' ticks)');
+    assert(speedTicks[8] >= speedTicks[1] * 4,
+      'speed 8× (' + speedTicks[8] + ' ticks) should be ≥4× speed 1× (' + speedTicks[1] + ' ticks)');
+    assert(speedTicks[0.25] < speedTicks[1],
+      'speed 0.25× (' + speedTicks[0.25] + ' ticks) should be < 1× (' + speedTicks[1] + ' ticks)');
+
+    // Slow screen (15 FPS) at 8× must still advance per frame.
+    {
+      const gs = new GameState(trace, speedAnn);
+      let accum = 0;
+      const N_SLOW = 10;
+      for (let f = 0; f < N_SLOW; f++) {
+        accum += (1 / 15) * 8;
+        const maxPerFrame = Math.max(4, Math.ceil(8 * 4));
+        const steps = Math.floor(accum / DT);
+        const run = Math.min(steps, maxPerFrame);
+        for (let i = 0; i < run; i++) { gs.step(); accum -= DT; }
+        if (accum > DT) accum = 0;
+      }
+      assert(gs.tick >= N_SLOW * 4,
+        '8× at 15 FPS (' + N_SLOW + ' frames): tick=' + gs.tick + ' expected>=' + (N_SLOW * 4));
+
+      passNote('speed ticks (60fps, ' + N_FRAMES + ' frames): ' +
+        [0.25, 1, 4, 8].map(sp => sp + '×→' + speedTicks[sp]).join(', '));
+    }
+  }
+
+  // ================================================================
   // DONE
   // ================================================================
   finish();

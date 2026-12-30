@@ -36,9 +36,11 @@
   .tag-strategy { color: #aaa; font-style: italic; }
   .stat-num     { color: #ccc; }
   .stat-null    { color: #444; }
+  #champion-name { font-size: .85rem; color: #ccc; min-height: 1.2em; }
 </style>
 
 <h1>Extincao-5 — champion playback</h1>
+<div id="champion-name"></div>
 <canvas id="cv"></canvas>
 <div id="controls">
   <button id="btn-play">▶ Play</button>
@@ -168,10 +170,12 @@ async function loadChampionAnn() {
     const r = await fetch("champion/genome.json");
     if (!r.ok) throw new Error("not found");
     const data = await r.json();
-    return { ann: buildNetwork(data), strategy: null, source: "champion/genome.json", id: null };
+    return { ann: buildNetwork(data), strategy: null, source: "champion/genome.json", id: null,
+             _genomeStr: JSON.stringify(data) };
   } catch (_) {
     const data = await fetch(BUILTIN_GENOME).then(r => r.json());
-    return { ann: buildNetwork(data), strategy: null, source: BUILTIN_GENOME, id: "b1_lifetime" };
+    return { ann: buildNetwork(data), strategy: null, source: BUILTIN_GENOME, id: "b1_lifetime",
+             _genomeStr: null };
   }
 }
 
@@ -259,6 +263,11 @@ function setActiveRankingRow(id) {
   });
 }
 
+function setChampionName(name) {
+  const el = document.getElementById("champion-name");
+  if (el) el.textContent = name || '';
+}
+
 async function main() {
   const status = document.getElementById("status");
   const info   = document.getElementById("info");
@@ -266,13 +275,15 @@ async function main() {
   let trace;        // keep trace around so we can rebuild GameState for new champions
   let activeId = null;
 
+  let champGenomeStr = null;
   try {
-    const [tr, { ann, strategy, source, id }] = await Promise.all([
+    const [tr, { ann, strategy, source, id, _genomeStr }] = await Promise.all([
       loadTrace("fixtures/full_trace/trace.json"),
       loadChampionAnn(),
     ]);
-    trace    = tr;
-    activeId = id;
+    trace         = tr;
+    activeId      = id;
+    champGenomeStr = _genomeStr;
     gs  = new GameState(trace, ann);
     if (strategy) gs.player.setStrategy(strategy);
     ctx = setupCanvas(gs);
@@ -325,6 +336,7 @@ async function main() {
       if (strategy) gs.player.setStrategy(strategy);
       activeId = entry.id;
       setActiveRankingRow(activeId);
+      setChampionName(entry.display_name);
       doRender();
       status.textContent = `loaded: ${source}`;
     } catch (e) {
@@ -374,8 +386,26 @@ async function main() {
 
   // Load ranking and render it; failures are non-fatal.
   const ranking = await loadRanking();
+
+  // If champion was loaded from champion/genome.json (id=null), identify it in the
+  // ranking by comparing genome content with each neat entry's genome file.
+  if (!activeId && champGenomeStr && ranking) {
+    for (const e of ranking.entries.filter(e => e.type === 'neat' && e.genome_path)) {
+      try {
+        const g = await (await fetch(e.genome_path)).json();
+        if (JSON.stringify(g) === champGenomeStr) { activeId = e.id; break; }
+      } catch (_) {}
+    }
+  }
+
   renderRanking(ranking, activeId, switchChampion);
   if (activeId) setActiveRankingRow(activeId);
+
+  // Show champion name above the canvas.
+  if (activeId && ranking) {
+    const entry = ranking.entries.find(e => e.id === activeId);
+    if (entry) setChampionName(entry.display_name);
+  }
 }
 
 main().catch(e => {

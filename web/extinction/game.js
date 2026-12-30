@@ -649,6 +649,9 @@ export class GameState {
         const ox = this._nextDraw(lo, hi);
         const oy = this._nextDraw(lo, hi);
         pill.reset(vc[0], vc[1], c.x + ox, c.y + oy);
+        // Update _gridCell to new position so step-6 cannot re-trigger the effect
+        // when the player is still at the old position in the same tick.
+        pill._gridCell = { cellX: pill.cellX, cellY: pill.cellY };
       }
     }
 

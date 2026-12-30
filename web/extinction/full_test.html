@@ -1179,6 +1179,48 @@ async function main() {
   }
 
   // ================================================================
+  // 24. PILL BUG: player at old position does not re-trigger pill on expiry tick
+  //   Before fix: pill._gridCell pointed to OLD position after pill.reset().
+  //   In step-6, player at old position → here(pill._gridCell)=true →
+  //   startEffect() fires again → pill appears big at NEW position.
+  //   Fix: step-1 updates pill._gridCell to new position after pill.reset().
+  // ================================================================
+  section('24. Pill reset: player at old cell does not re-trigger pill on expiry tick');
+  {
+    const gsB = new GameState(trace, ann);
+    const bugPill = gsB.pills[0];
+
+    // Record old pill position (where the pill currently is at construction).
+    const oldCx = bugPill.cellX, oldCy = bugPill.cellY;
+
+    // Force pill into effect with timer about to expire (< 1 dt from now).
+    bugPill.inEffect = true;
+    bugPill._timer   = gsB._dt * 0.1;  // expires in next step (< dt)
+
+    // Use frightened ghost state so ghosts cannot kill the player in step-5,
+    // ensuring step-6 runs with the player alive (the scenario where the bug fires).
+    // We do not set _pillIsInEffect so the ghost-state machine does not override it.
+    gsB._ghostState = 'frightened';
+
+    // Player at pill's old cell, idle — will be there when step-6 runs.
+    const cent = gsB._grid.cellToCenter(oldCx, oldCy);
+    gsB._player._cx = oldCx; gsB._player._cy = oldCy;
+    gsB._player._x  = cent.x; gsB._player._y = cent.y;
+    gsB._player._direction = 'idle'; gsB._player._nextDirection = 'idle';
+    gsB._player.isActive = true;
+
+    gsB.step();
+
+    // After the step: pill timer expired in step-1 → pill.reset() was called.
+    // With the fix: _gridCell is updated to new position, so player at OLD cell
+    // does NOT re-trigger startEffect() in step-6.
+    // Without the fix: _gridCell still points to old position → inEffect becomes true.
+    assert(!bugPill.inEffect,
+      'pill.inEffect=false after expiry; player at old cell did not re-trigger startEffect');
+    passNote('pill bug: player at old position on expiry tick does not re-trigger pill');
+  }
+
+  // ================================================================
   // DONE
   // ================================================================
   finish();

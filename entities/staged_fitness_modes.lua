@@ -19,14 +19,16 @@ end
 
 -- Stage 2 — ghosts active, no pills.
 -- Reward survival time + novel cells so the agent stays alive AND explores.
+-- Survival weight (150) is ~15× cells (10) so surviving 1 extra second beats
+-- visiting 15 extra cells — the agent should prioritise ghost avoidance.
 function staged.stage2_evasion(self)
-	self._fitness = self:get_lifetime() * 3 + self:get_visited_count() * 10
+	self._fitness = self:get_lifetime() * 150 + self:get_visited_count() * 10
 end
 
 -- Stage 3 — full game (ghosts + pills).
 -- Reward survival + exploration + pill collection.
 function staged.stage3_full(self)
-	self._fitness = self:get_lifetime() * 3 + self:get_visited_count() * 10
+	self._fitness = self:get_lifetime() * 150 + self:get_visited_count() * 10
 		+ self._pills_caught * 50
 end
 

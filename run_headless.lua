@@ -187,11 +187,22 @@ local ok, err = xpcall(function()
 
 	-- --clear-history: wipe the population's fitness history so the
 	-- previous stage's scores do not dominate roulette selection.
+	-- Clears both the population-level history and each species' history.
 	-- Use when transitioning to a new training stage (not for crash recovery).
 	if clear_history and extinction.AutoPlayerPopulation then
-		extinction.AutoPlayerPopulation._history             = {}
-		extinction.AutoPlayerPopulation._history_fitness_sum = 0
-		print("[headless] --clear-history: population history cleared for new stage")
+		local pop = extinction.AutoPlayerPopulation
+		pop._history             = {}
+		pop._history_fitness_sum = 0
+		pop._species_history_count = {}
+		if pop._species then
+			for _, sp in pairs(pop._species) do
+				if sp and not sp._extinct then
+					sp._history             = {}
+					sp._history_fitness_sum = 0
+				end
+			end
+		end
+		print("[headless] --clear-history: population and species history cleared for new stage")
 	end
 
 	-- Use max_dt for every tick: deterministic, physics-safe steps.

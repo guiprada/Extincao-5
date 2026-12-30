@@ -104,11 +104,10 @@ while arg[i] do
 	end
 end
 
--- Evaluation overrides: single player, no random re-init, multi-life scoring.
--- Keep a large history so all eval entries are stored without eviction.
+-- Evaluation overrides: single player, no random re-init.
+-- Lives are tracked by our pop.replace override, not by _lives_per_genome.
 _BATCH_CONF.autoplayer_active_population              = 1
 _BATCH_CONF.autoplayer_initial_random_population_size = 0
-_BATCH_CONF.autoplayer_lives_per_genome               = eval_lives
 _BATCH_CONF.autoplayer_population_history_size        = top_n + 20
 _BATCH_CONF.autoplayer_checkpoint_interval            = 999999  -- no saves during eval
 
@@ -176,31 +175,49 @@ local ok, err = xpcall(function()
 	local eval_results = {}
 
 	for idx, candidate in ipairs(candidates) do
-		-- Inject the candidate genome into the single active player.
-		local ann = ann_module.from_genome_data(candidate.genome)
+		local ann         = ann_module.from_genome_data(candidate.genome)
+		local life_count  = 0
+		local fitness_sum = 0.0
+		local genome_done = false
+
+		-- Override replace on the instance: re-inject same genome, no NEAT crossover.
+		-- Called by Population:update() whenever the actor's _is_active becomes false.
+		-- The injected genome has no species, so the normal add_to_history() would
+		-- crash at _species_history_count[nil] + 1. This bypass avoids that entirely.
+		pop.replace = function(self_pop, i)
+			local a = self_pop._population[i]
+			life_count  = life_count + 1
+			fitness_sum = fitness_sum + (a._fitness or 0)
+			genome_done = life_count >= eval_lives
+			a:reset({ann = ann})
+			a._fitness          = 0
+			a._life_count_done  = 0
+			a._life_fitness_sum = 0.0
+		end
+
+		-- Inject genome for first life.
 		actor:reset({ann = ann})
+		actor._fitness          = 0
 		actor._life_count_done  = 0
 		actor._life_fitness_sum = 0.0
 
-		-- Run until this genome completes eval_lives lives (one replacement).
-		local prev_count = pop._count
-		while pop._count <= prev_count do
+		-- Safety: 50000 ticks per life maximum (much more than any real game needs).
+		local max_ticks = eval_lives * 50000
+		local ticks = 0
+		while not genome_done and ticks < max_ticks do
 			extinction.update(dt)
+			ticks = ticks + 1
 		end
 
-		-- Capture the per-life average fitness from the latest history entry.
-		-- History is append-only while below max size, so the latest entry is last.
-		local entry = pop._history[#pop._history]
-		local ef    = entry and entry._fitness or 0.0
-
+		local avg_fitness = life_count > 0 and fitness_sum / life_count or 0.0
 		eval_results[idx] = {
-			eval_fitness     = ef,
+			eval_fitness     = avg_fitness,
 			training_fitness = candidate.fitness or 0,
 			genome           = candidate.genome,
 		}
 
 		io.write(string.format("[eval_top] %d/%d  train=%.4f  eval=%.4f\n",
-			idx, #candidates, candidate.fitness or 0, ef))
+			idx, #candidates, candidate.fitness or 0, avg_fitness))
 		io.flush()
 	end
 

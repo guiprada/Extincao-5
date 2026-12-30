@@ -66,6 +66,9 @@ function Pill:collided(other)
 	if (Pill.pills_active) then
 		if other:is_type("player") then
 			self:effect_on()
+			if other.got_pill then
+				other:got_pill()
+			end
 			self:log("destroyed", other:get_id())
 		end
 	end

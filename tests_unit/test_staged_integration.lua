@@ -49,7 +49,8 @@ local function headless(flags)
 end
 
 -- Clean up any leftovers from a previous failed run.
-os.execute(string.format("rm -rf %s %s %s", S1_DIR, S2_DIR, S3_DIR))
+os.execute(string.format("rm -rf %s %s %s %s", S1_DIR, S2_DIR, S3_DIR,
+    string.format("../runs/neat_b1_stage1_movement/%d/eval_test", SEED)))
 
 -- ============================================================
 -- Stage 1: movement only
@@ -71,6 +72,30 @@ t:ok(headless(
     " --conf-file tools/train_b1.conf" ..
     " --conf-file tools/train_stage1.conf"),
     "stage1 crash recovery (10 more) exits cleanly [fix2: ID map on restore]")
+
+-- ============================================================
+-- eval_top.lua: evaluate top genomes from stage1 checkpoint
+-- ============================================================
+
+local EVAL_OUT = string.format("../runs/neat_b1_stage1_movement/%d/eval_test", SEED)
+os.execute("rm -rf " .. EVAL_OUT)
+
+t:ok(run(LUA .. " tools/eval_top.lua" ..
+    " runs/neat_b1_stage1_movement/" .. SEED .. "/population.lua" ..
+    " 2 3 runs/neat_b1_stage1_movement/" .. SEED .. "/eval_test" ..
+    " --conf-file tools/train_b1.conf" ..
+    " --conf-file tools/train_stage1.conf"),
+    "eval_top.lua: top-2 genomes x 3 lives from stage1 checkpoint exits cleanly")
+
+local function file_exists(path)
+    local f = io.open(path)
+    if f then f:close(); return true end
+    return false
+end
+
+t:ok(file_exists(EVAL_OUT .. "/genome.json"),  "eval_top: genome.json written")
+t:ok(file_exists(EVAL_OUT .. "/vectors.json"), "eval_top: vectors.json written")
+t:ok(file_exists(EVAL_OUT .. "/score.txt"),    "eval_top: score.txt written")
 
 -- ============================================================
 -- Stage 2: ghost evasion

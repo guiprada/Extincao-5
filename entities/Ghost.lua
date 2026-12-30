@@ -220,8 +220,8 @@ function Ghost:collided(other)
 			other._is_active = false
 			other:log("destroyed", self:get_id())
 		else
-			if self.got_ghost then
-				self:got_ghost()
+			if other.got_ghost then
+				other:got_ghost()
 			end
 			self._is_active = false
 			self:log("destroyed", other:get_id())

@@ -1,3 +1,5 @@
+local qpd = require "qpd.qpd"
+
 AutoplayerAnnModes = AutoplayerAnnModes or {}
 AutoplayerAnnModes.update = {}
 AutoplayerAnnModes.new = {}

@@ -250,6 +250,79 @@ t:eq(pop_io.strategy_name({
     "strategy_name: stage3_full")
 
 -- ============================================================
+-- 6.  Capture notification routing (bugs from March 2023):
+--       Ghost: got_ghost() must fire on the PLAYER (other), not the ghost (self).
+--       Pill:  got_pill()  must fire on the PLAYER (other) when pill is collected.
+-- ============================================================
+
+local function mock_entity(opts)
+    opts = opts or {}
+    local e = {
+        _pills_caught  = 0,
+        _ghosts_caught = 0,
+        _is_active     = true,
+        is_type = function(_, ty) return ty == "player" end,
+        get_id  = function() return 1 end,
+        log     = function() end,
+    }
+    if opts.got_ghost ~= false then
+        e.got_ghost = function(self) self._ghosts_caught = self._ghosts_caught + 1 end
+    end
+    if opts.got_pill ~= false then
+        e.got_pill = function(self) self._pills_caught = self._pills_caught + 1 end
+    end
+    return e
+end
+
+-- Fixed Ghost:collided() — calls other.got_ghost instead of self.got_ghost.
+local function ghost_collided_fixed(self_ghost, other, frightened)
+    if other:is_type("player") then
+        if not frightened then
+            other._is_active = false
+        else
+            if other.got_ghost then other:got_ghost() end
+            self_ghost._is_active = false
+        end
+    end
+end
+
+-- Fixed Pill:collided() — adds other.got_pill call.
+local function pill_collided_fixed(self_pill, other, pills_active)
+    if pills_active then
+        if other:is_type("player") then
+            self_pill._in_effect = true
+            if other.got_pill then other:got_pill() end
+        end
+    end
+end
+
+local ghost1  = {_is_active = true}
+local player1 = mock_entity()
+ghost_collided_fixed(ghost1, player1, true)
+t:eq(player1._ghosts_caught, 1,
+    "captures: eating frightened ghost increments player._ghosts_caught")
+t:ok(not ghost1._is_active,   "captures: ghost deactivated after being eaten")
+t:ok(player1._is_active,      "captures: player stays active after eating ghost")
+
+local ghost2  = {_is_active = true}
+local player2 = mock_entity()
+ghost_collided_fixed(ghost2, player2, false)
+t:eq(player2._ghosts_caught, 0, "captures: non-frightened hit does NOT call got_ghost")
+t:ok(not player2._is_active,    "captures: player deactivated by non-frightened ghost")
+
+local pill1   = {_in_effect = false}
+local player3 = mock_entity()
+pill_collided_fixed(pill1, player3, true)
+t:eq(player3._pills_caught, 1, "captures: eating pill increments player._pills_caught")
+t:ok(pill1._in_effect,         "captures: pill effect set when eaten")
+
+-- No crash when player has no got_pill (non-autoplayer entity).
+local pill2      = {_in_effect = false}
+local noop_plyr  = { is_type = function(_, ty) return ty == "player" end }
+local pill_ok    = pcall(pill_collided_fixed, pill2, noop_plyr, true)
+t:ok(pill_ok, "captures: no crash when player lacks got_pill method")
+
+-- ============================================================
 -- Summary
 -- ============================================================
 

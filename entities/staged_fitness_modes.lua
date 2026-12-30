@@ -40,12 +40,11 @@ function staged.skill_pill_search(self)
 end
 
 -- Skill: unstuck — no ghosts, no pills.
--- Rewards constant motion: penalise every tick spent in the same cell.
--- stuck_ticks = updates - grid_cell_changes.
--- Compared against the baseline specialist (which has max_stuck_s ≈ 0.19 s).
+-- Rewards every cell transition; zero bonus for time spent in same cell.
+-- Max on the standard map ≈ 8840 (884 transitions × 10).  Gap target = 7000
+-- (≈ 79 % motion rate), well inside the reachable range.
 function staged.skill_unstuck(self)
-	local stuck_ticks = self:get_update_count() - self:get_grid_cell_changes()
-	self._fitness = self:get_visited_count() * 10 - stuck_ticks
+	self._fitness = self:get_grid_cell_changes() * 10
 end
 
 -- Skill: ghost hunt — 4 ghosts, 2 pills.

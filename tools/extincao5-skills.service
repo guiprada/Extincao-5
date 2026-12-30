@@ -28,16 +28,31 @@
 #   # 5. Watch progress (the page reads this file):
 #   cat web/extinction/skill_status.json
 #
-# Ranking publication:
-#   After each training round the loop writes intermediate genomes to
-#   training/skills/<skill>/best/ and updates web/extinction/skill_status.json.
-#   To publish a genome to the ranking on the page (from Extincao-5-local):
-#     1. luajit tools/eval_top.lua training/skills/<skill>/best_pop.lua \
-#            1 500 /tmp/eval_out --conf-file tools/train_b1.conf \
-#            --conf-file tools/train_<skill>.conf
-#     2. cp /tmp/eval_out/genome.json champions/<id>/genome.json
-#     3. Edit web/extinction/champions/ranking.json to add or update the entry.
-#     4. Push to git on branch claude/cleanup-branch-issues-hTIeY.
+# Auto-publish:
+#   The loop automatically evaluates, publishes, and deploys after each
+#   improvement.  It copies to ~/portal/web/extinction/ before calling
+#   ~/portal/scripts/deploy_extinction.sh.  champion/genome.json (the default
+#   champion) is NEVER touched by the loop — that remains local's decision.
+#
+# Partial clone (when the full branch does not fit — reports/ is 2.4 GB):
+#
+#   # Option A: sparse checkout (git >= 2.25)
+#   git clone --no-checkout --filter=blob:none \
+#       <remote> Extincao-5
+#   cd Extincao-5
+#   git sparse-checkout init --cone
+#   git sparse-checkout set --no-cone '/*' '!/reports'
+#   git checkout claude/cleanup-branch-issues-hTIeY
+#
+#   # Option B: full clone then delete reports/
+#   git clone --branch claude/cleanup-branch-issues-hTIeY <remote> Extincao-5
+#   cd Extincao-5
+#   rm -rf reports/
+#   # (reports/ is listed in .gitignore so git status stays clean)
+#
+#   # Either way, initialise qpd submodule then set it up:
+#   git submodule update --init qpd
+#   # (qpd lives at a separate remote; run_headless.lua needs it at ./qpd/)
 #
 # Memory policy: same as extincao5-train.service (512 M hard cap, no swap).
 

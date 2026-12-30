@@ -223,6 +223,8 @@ t:eq(r_zero._fitness, 0, "stage3: all zero inputs → fitness 0")
 
 -- ============================================================
 -- 4d.  skill_pill_search  (fitness = pills * 50 + visited * 5)
+--      Gap is tracked via pills_per_life (from eval_top), not from fitness,
+--      so exploration alone cannot close the gap without eating a pill.
 -- ============================================================
 
 local pp = mock_player(10, 0, 0.0, 2)
@@ -297,8 +299,9 @@ staged.skill_ghost_hunt(pg_zero)
 t:eq(pg_zero._fitness, 0, "skill_ghost_hunt: all zero → fitness 0")
 
 -- ============================================================
--- 4f.  skill_unstuck  (fitness = visited * 10 - stuck_ticks)
---      stuck_ticks = updates - grid_cell_changes
+-- 4f.  skill_unstuck  (fitness = cell_changes * 10)
+--      Rewards constant motion; zero bonus for time in same cell.
+--      Gap target = 7000, within the map's reachable range (~8840).
 -- ============================================================
 
 local function mock_player_u(visited, changes, updates)
@@ -310,23 +313,23 @@ local function mock_player_u(visited, changes, updates)
         get_visited_count     = function(s) return s._visited_count end,
         get_grid_cell_changes = function(s) return s._grid_cell_changes end,
         get_update_count      = function(s) return s._update_count end,
+        get_lifetime          = function(s) return 0.0 end,  -- unused
     }
 end
 
--- Always-moving agent (every tick is a cell change): stuck_ticks = 0.
+-- Always-moving agent: 1000 cell transitions → fitness = 10000.
 local pu_moving = mock_player_u(50, 1000, 1000)
 staged.skill_unstuck(pu_moving)
-t:eq(pu_moving._fitness, 50 * 10 - 0,
-    "skill_unstuck: always-moving agent (stuck=0)  →  " .. (50*10))
+t:eq(pu_moving._fitness, 1000 * 10,
+    "skill_unstuck: always-moving (1000 transitions)  →  " .. (1000*10))
 
--- Completely stuck agent: all updates are in same cell; visited stays 1.
+-- Completely stuck agent: 0 cell transitions → fitness = 0.
 local pu_stuck = mock_player_u(1, 0, 1000)
 staged.skill_unstuck(pu_stuck)
-t:eq(pu_stuck._fitness, 1 * 10 - 1000,
-    "skill_unstuck: completely stuck agent  →  " .. (1*10-1000))
+t:eq(pu_stuck._fitness, 0,
+    "skill_unstuck: completely stuck (0 transitions)  →  0")
 
 -- Moving agent beats stuck agent.
-staged.skill_unstuck(pu_moving)  -- already set above, refetch
 t:ok(pu_moving._fitness > pu_stuck._fitness,
     "skill_unstuck: moving (" .. pu_moving._fitness ..
     ") > stuck (" .. pu_stuck._fitness .. ")")
@@ -335,6 +338,12 @@ t:ok(pu_moving._fitness > pu_stuck._fitness,
 local pu_zero = mock_player_u(0, 0, 0)
 staged.skill_unstuck(pu_zero)
 t:eq(pu_zero._fitness, 0, "skill_unstuck: all zero → fitness 0")
+
+-- Partial motion: 500 of 1000 ticks have cell transitions.
+local pu_half = mock_player_u(30, 500, 1000)
+staged.skill_unstuck(pu_half)
+t:eq(pu_half._fitness, 500 * 10,
+    "skill_unstuck: half-motion (500 transitions)  →  " .. (500*10))
 
 -- ============================================================
 -- 5.  strategy_name for the three staged modes

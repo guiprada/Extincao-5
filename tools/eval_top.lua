@@ -181,10 +181,14 @@ local ok, err = xpcall(function()
 	local eval_results = {}
 
 	for idx, candidate in ipairs(candidates) do
-		local ann         = ann_module.from_genome_data(candidate.genome)
-		local life_count  = 0
-		local fitness_sum = 0.0
-		local genome_done = false
+		local ann          = ann_module.from_genome_data(candidate.genome)
+		local life_count   = 0
+		local fitness_sum  = 0.0
+		local cells_sum    = 0.0
+		local lifetime_sum = 0.0
+		local pills_sum    = 0.0
+		local ghosts_sum   = 0.0
+		local genome_done  = false
 
 		-- Override replace on the instance: re-inject same genome, no NEAT crossover.
 		-- Called by Population:update() whenever the actor's _is_active becomes false.
@@ -195,8 +199,13 @@ local ok, err = xpcall(function()
 		-- Without this call ghosts stay near the kill site, inflating scores 27-72%.
 		pop.replace = function(self_pop, i)
 			local a = self_pop._population[i]
-			life_count  = life_count + 1
-			fitness_sum = fitness_sum + (a._fitness or 0)
+			life_count   = life_count   + 1
+			fitness_sum  = fitness_sum  + (a._fitness or 0)
+			-- Read per-life stats before reset() clears them.
+			cells_sum    = cells_sum    + (a:get_visited_count() or 0)
+			lifetime_sum = lifetime_sum + (a:get_lifetime()      or 0.0)
+			pills_sum    = pills_sum    + (a._pills_caught        or 0)
+			ghosts_sum   = ghosts_sum   + (a._ghosts_caught       or 0)
 			genome_done = life_count >= eval_lives
 			if self_pop._player_caught_callback then
 				self_pop:_player_caught_callback()
@@ -231,9 +240,14 @@ local ok, err = xpcall(function()
 			ticks = ticks + 1
 		end
 
-		local avg_fitness = life_count > 0 and fitness_sum / life_count or 0.0
+		local n = life_count > 0 and life_count or 1
+		local avg_fitness = fitness_sum  / n
 		eval_results[idx] = {
 			eval_fitness     = avg_fitness,
+			cells_per_life   = cells_sum    / n,
+			avg_lifetime_s   = lifetime_sum / n,
+			pills_per_life   = pills_sum    / n,
+			ghosts_per_life  = ghosts_sum   / n,
 			training_fitness = candidate.fitness or 0,
 			genome           = candidate.genome,
 		}
@@ -251,8 +265,15 @@ local ok, err = xpcall(function()
 	table.sort(eval_results, function(a, b) return a.eval_fitness > b.eval_fitness end)
 	local best = eval_results[1]
 
-	print(string.format("[eval_top] best  eval_fitness=%.6f  training_fitness=%.6f",
-		best.eval_fitness, best.training_fitness))
+	print(string.format(
+		"[eval_top] best  eval_fitness=%.6f"..
+		"  cells_per_life=%.2f  avg_lifetime_s=%.3f"..
+		"  pills_per_life=%.3f  ghosts_per_life=%.3f"..
+		"  training_fitness=%.6f",
+		best.eval_fitness,
+		best.cells_per_life, best.avg_lifetime_s,
+		best.pills_per_life, best.ghosts_per_life,
+		best.training_fitness))
 
 	-- Build ANN for the best genome (needed for vectors).
 	local best_ann    = ann_module.from_genome_data(best.genome)

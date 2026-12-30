@@ -7,8 +7,10 @@ Called by tools/train_skills.sh after each successful publish round.
 
 Usage:
     python3 tools/update_ranking.py <ranking.json> <id> <display_name> \
-        <fitness_strategy> <genome_path> <eval_fitness> <n_lives>
+        <fitness_strategy> <genome_path> <eval_fitness> <n_lives> \
+        [cells_per_life] [avg_lifetime_s] [pills_per_life] [ghosts_per_life]
 
+Optional positional args 8-11 are floats; pass "null" to leave unchanged.
 Exits 0 on success, 1 on error.
 Prints the resulting entry id on stdout.
 """
@@ -18,19 +20,31 @@ import sys
 import os
 from datetime import datetime, timezone
 
+def _opt_float(s):
+    """Parse optional float arg; returns None for 'null' or missing."""
+    if s is None or s == "null":
+        return None
+    return float(s)
+
 def main():
-    if len(sys.argv) != 8:
+    if len(sys.argv) < 8:
         print(f"usage: {sys.argv[0]} ranking.json id display_name "
-              "fitness_strategy genome_path eval_fitness n_lives", file=sys.stderr)
+              "fitness_strategy genome_path eval_fitness n_lives "
+              "[cells_per_life] [avg_lifetime_s] [pills_per_life] [ghosts_per_life]",
+              file=sys.stderr)
         sys.exit(1)
 
-    ranking_path   = sys.argv[1]
-    entry_id       = sys.argv[2]
-    display_name   = sys.argv[3]
+    ranking_path     = sys.argv[1]
+    entry_id         = sys.argv[2]
+    display_name     = sys.argv[3]
     fitness_strategy = sys.argv[4]
-    genome_path    = sys.argv[5]
-    eval_fitness   = float(sys.argv[6])
-    n_lives        = int(sys.argv[7])
+    genome_path      = sys.argv[5]
+    eval_fitness     = float(sys.argv[6])
+    n_lives          = int(sys.argv[7])
+    cells_per_life   = _opt_float(sys.argv[8]  if len(sys.argv) > 8  else None)
+    avg_lifetime_s   = _opt_float(sys.argv[9]  if len(sys.argv) > 9  else None)
+    pills_per_life   = _opt_float(sys.argv[10] if len(sys.argv) > 10 else None)
+    ghosts_per_life  = _opt_float(sys.argv[11] if len(sys.argv) > 11 else None)
 
     with open(ranking_path) as f:
         ranking = json.load(f)
@@ -58,14 +72,20 @@ def main():
         entry["genome_path"] = genome_path
         entry["display_name"] = display_name
 
-    # Update stats: preserve previously measured fields (cells_per_life etc.)
-    # so local can fill them without us clobbering them.
+    # Update stats.  Fields measured here (eval_fitness, eval metrics) are always
+    # written.  max_stuck_s comes only from local; leave it unchanged if present.
     stats = entry.get("stats") or {}
-    stats["eval_fitness"]   = eval_fitness
+    stats["eval_fitness"]    = eval_fitness
     stats["n_lives_sampled"] = n_lives
-    # Only set null-safe defaults for fields local hasn't filled yet.
+    if cells_per_life   is not None: stats["cells_per_life"]   = cells_per_life
+    if avg_lifetime_s   is not None: stats["avg_lifetime_s"]   = avg_lifetime_s
+    if pills_per_life   is not None: stats["pills_per_life"]   = pills_per_life
+    if ghosts_per_life  is not None: stats["ghosts_per_life"]  = ghosts_per_life
+    # Keep max_stuck_s if local already filled it; default null otherwise.
     stats.setdefault("cells_per_life",  None)
     stats.setdefault("avg_lifetime_s",  None)
+    stats.setdefault("pills_per_life",  None)
+    stats.setdefault("ghosts_per_life", None)
     stats.setdefault("max_stuck_s",     None)
     entry["stats"] = stats
 

@@ -146,6 +146,17 @@ local function write_sentinel(result)
 		if h then h:write(result .. "\n") ; h:close() end
 	end
 end
+-- When resuming from a checkpoint, suppress the random-init phase: the restored
+-- population already has evolved genomes, and re-randomising would undo them.
+-- This is a safe default; pass --conf autoplayer_initial_random_population_size=N
+-- explicitly after --resume to override (e.g. when testing warm-start strategies).
+if resume_dir then
+	_BATCH_CONF = _BATCH_CONF or {}
+	if _BATCH_CONF.autoplayer_initial_random_population_size == nil then
+		_BATCH_CONF.autoplayer_initial_random_population_size = 0
+	end
+end
+
 -- --players overrides max_updates; fall back to 500 000 update cap.
 if not max_players and not max_updates then
 	max_updates = 500000

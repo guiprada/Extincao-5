@@ -148,25 +148,36 @@ run_stage() {
     echo "[train_staged] $(stamp)  stage ${n}: done"
 }
 
-extract_and_keep_best() {
+# Evaluate the top 50 genomes from a checkpoint for 500 lives each,
+# then keep the best-scoring genome in best/.
+# Usage: eval_and_keep_best <pop.lua> <base_dir> [--conf-file ...] ...
+eval_and_keep_best() {
     local pop_path="$1"
     local base_dir="$2"
-    local seed_dir="${base_dir}/seed_${SEED}"
-    mkdir -p "$seed_dir"
+    shift 2
+    # Remaining args are --conf-file / --conf flags forwarded to eval_top.lua.
+
+    local tmp_dir="${base_dir}/eval_$$"
+    mkdir -p "$tmp_dir"
 
     local output
-    output=$(luajit tools/export_genome.lua "$pop_path" "$seed_dir" 50 2>&1)
+    output=$(luajit tools/eval_top.lua "$pop_path" 50 500 "$tmp_dir" "$@" 2>&1)
     echo "$output"
 
-    # Parse the fitness line printed by export_genome.lua.
+    # Parse the eval fitness line: "[eval_top] best  eval_fitness=<f>  ..."
     local fitness
-    fitness=$(printf '%s\n' "$output" | awk '/fitness/ { match($0, /[0-9]+\.[0-9]+/); if (RLENGTH > 0) { print substr($0, RSTART, RLENGTH); exit } }')
+    fitness=$(printf '%s\n' "$output" \
+        | grep '\[eval_top\] best' \
+        | sed 's/.*eval_fitness=\([0-9.]*\).*/\1/')
     fitness="${fitness:-0}"
-    echo "$fitness" > "${seed_dir}/score.txt"
 
-    echo "[train_staged] candidate  fitness=${fitness}  seed=${SEED}"
+    # score.txt is written by eval_top.lua; write it again in case parsing failed.
+    if [ ! -f "${tmp_dir}/score.txt" ]; then
+        echo "$fitness" > "${tmp_dir}/score.txt"
+    fi
 
-    # Update best/ if this run is better than the previous best.
+    echo "[train_staged] candidate  eval_fitness=${fitness}  seed=${SEED}"
+
     local best_dir="${base_dir}/best"
     local best_score
     best_score=$(cat "${best_dir}/score.txt" 2>/dev/null || echo "-1")
@@ -174,12 +185,10 @@ extract_and_keep_best() {
     if awk "BEGIN { exit !($fitness > $best_score) }"; then
         echo "[train_staged] new best (${fitness} > ${best_score}) → ${best_dir}/"
         rm -rf "$best_dir"
-        # Move rather than copy: saves disk space and avoids keeping a duplicate.
-        mv "$seed_dir" "$best_dir"
+        mv "$tmp_dir" "$best_dir"
     else
         echo "[train_staged] keeping previous best (${best_score} >= ${fitness})"
-        # Discard this run's candidate; best/ already holds the best-ever genome.
-        rm -rf "$seed_dir"
+        rm -rf "$tmp_dir"
     fi
 }
 
@@ -201,6 +210,7 @@ else
                 --seed "$SEED" \
                 --players "$S1_REM" \
                 --resume "$STAGE1_DIR" \
+                --conf autoplayer_initial_random_population_size=0 \
                 --conf-file "tools/train_b1.conf" \
                 --conf-file "tools/train_stage1.conf"
         fi
@@ -211,7 +221,9 @@ else
             --conf-file "tools/train_b1.conf" \
             --conf-file "tools/train_stage1.conf"
     fi
-    extract_and_keep_best "${STAGE1_DIR}/population.lua" "${CANDS}/stage1"
+    eval_and_keep_best "${STAGE1_DIR}/population.lua" "${CANDS}/stage1" \
+        --conf-file "tools/train_b1.conf" \
+        --conf-file "tools/train_stage1.conf"
     touch "$STAGE1_DONE_FLAG"
 fi
 
@@ -248,7 +260,9 @@ else
             --conf-file "tools/train_b1.conf" \
             --conf-file "tools/train_stage2.conf"
     fi
-    extract_and_keep_best "${STAGE2_DIR}/population.lua" "${CANDS}/stage2"
+    eval_and_keep_best "${STAGE2_DIR}/population.lua" "${CANDS}/stage2" \
+        --conf-file "tools/train_b1.conf" \
+        --conf-file "tools/train_stage2.conf"
     touch "$STAGE2_DONE_FLAG"
 fi
 
@@ -283,7 +297,9 @@ else
             --conf-file "tools/train_b1.conf" \
             --conf-file "tools/train_stage3.conf"
     fi
-    extract_and_keep_best "${STAGE3_DIR}/population.lua" "${CANDS}/stage3"
+    eval_and_keep_best "${STAGE3_DIR}/population.lua" "${CANDS}/stage3" \
+        --conf-file "tools/train_b1.conf" \
+        --conf-file "tools/train_stage3.conf"
     touch "$STAGE3_DONE_FLAG"
 fi
 
@@ -303,4 +319,5 @@ done
 echo ""
 echo "[train_staged] To promote a candidate:"
 echo "  cp ${CANDS}/stage3/best/genome.json web/extinction/fixtures/<new_champion>/"
+echo "  cp ${CANDS}/stage3/best/vectors.json web/extinction/fixtures/<new_champion>/"
 echo "  Then add it to CHAMPIONS in full_test.html and verify section 17 passes."

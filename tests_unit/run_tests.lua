@@ -7,6 +7,7 @@ local suites = {
 	"test_population_io",
 	"test_conf_value",
 	"test_staged_fitness",
+	"test_staged_integration",
 }
 
 local total_failures = 0

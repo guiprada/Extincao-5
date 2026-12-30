@@ -1,0 +1,380 @@
+-- tools/eval_top.lua
+--
+-- After a training stage ends, evaluates the top N genomes from the final
+-- checkpoint for eval_lives lives each (without evolving them) and exports
+-- the best to <outdir>/ as genome.json + vectors.json + score.txt.
+--
+-- This gives a much more reliable fitness estimate than the 3-life training
+-- average: winners that scored by luck are exposed, and genuine survivors
+-- rise to the top.
+--
+-- Usage (from project root):
+--   luajit tools/eval_top.lua <pop.lua> <top_n> <eval_lives> <outdir> \
+--       [--conf-file <file>] ...
+--
+-- The conf files should match the training stage being evaluated so the
+-- game environment (ghosts, pills, fitness mode, step limit) is the same.
+
+package.path = "./?.lua;" .. package.path
+
+-- ============================================================
+-- love mock (same as run_headless.lua)
+-- ============================================================
+local _stub_font  = { getHeight = function() return 12 end,
+                       getWidth  = function() return 8  end }
+local _stub_image = { getDimensions = function() return 32, 32 end,
+                       getWidth  = function() return 32 end,
+                       getHeight = function() return 32 end }
+love = {
+	graphics = {
+		getWidth   = function()    return 800 end,
+		getHeight  = function()    return 600 end,
+		newImage   = function()    return _stub_image end,
+		newFont    = function()    return _stub_font  end,
+		setFont    = function()    end,
+		getColor   = function()    return 1, 1, 1, 1 end,
+		setColor   = function()    end,
+		draw       = function()    end,
+		print      = function()    end,
+		printf     = function()    end,
+		circle     = function()    end,
+		line       = function()    end,
+		rectangle  = function()    end,
+		setCanvas  = function()    end,
+		clear      = function()    end,
+		present    = function()    end,
+	},
+	keyboard  = { isDown = function() return false end },
+	filesystem = {
+		isDirectory       = function() return false end,
+		isFile            = function() return false end,
+		getDirectoryItems = function() return {}    end,
+	},
+	window = { setMode = function() end, setTitle = function() end },
+}
+
+-- ============================================================
+-- Bootstrap services
+-- ============================================================
+local qpd = require "qpd.qpd"
+qpd.files.load("qpd/services/files.conf")
+qpd.files.load("conf/files.conf")
+qpd.keymap.load(qpd.files.keymap_conf)
+qpd.strings.load(qpd.files.str_en)
+qpd.fonts.load(qpd.files.fonts_conf)
+
+-- ============================================================
+-- Parse args
+-- ============================================================
+local pop_path   = arg[1]
+local top_n      = tonumber(arg[2]) or 50
+local eval_lives = tonumber(arg[3]) or 500
+local outdir     = arg[4]
+
+if not pop_path or not outdir then
+	io.stderr:write(
+		"usage: luajit tools/eval_top.lua <pop.lua> <top_n> <eval_lives> <outdir>"
+		.. " [--conf-file <file>] ...\n")
+	os.exit(2)
+end
+
+local _conf_value = require "conf_value"
+_BATCH_CONF = {}
+
+local i = 5
+while arg[i] do
+	if arg[i] == "--conf-file" and arg[i+1] then
+		local f = io.open(arg[i+1])
+		if f then
+			for line in f:lines() do
+				if not line:match("^%s*%-%-") then
+					local key, raw = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+					if key then _BATCH_CONF[key] = _conf_value(raw) end
+				end
+			end
+			f:close()
+		end
+		i = i + 2
+	elseif arg[i] == "--conf" and arg[i+1] then
+		local key, raw = arg[i+1]:match("^([^=]+)=(.*)$")
+		if key then _BATCH_CONF[key] = _conf_value(raw) end
+		i = i + 2
+	else
+		i = i + 1
+	end
+end
+
+-- Evaluation overrides: single player, no random re-init, multi-life scoring.
+-- Keep a large history so all eval entries are stored without eviction.
+_BATCH_CONF.autoplayer_active_population              = 1
+_BATCH_CONF.autoplayer_initial_random_population_size = 0
+_BATCH_CONF.autoplayer_lives_per_genome               = eval_lives
+_BATCH_CONF.autoplayer_population_history_size        = top_n + 20
+_BATCH_CONF.autoplayer_checkpoint_interval            = 999999  -- no saves during eval
+
+-- ============================================================
+-- Load checkpoint and collect top-N candidates
+-- ============================================================
+local chunk, cerr = loadfile(pop_path)
+if not chunk then
+	io.stderr:write("[eval_top] cannot load population: " .. tostring(cerr) .. "\n")
+	os.exit(1)
+end
+local pop_data = chunk()
+if type(pop_data) ~= "table" or type(pop_data.history) ~= "table" then
+	io.stderr:write("[eval_top] " .. pop_path .. ": no history table\n")
+	os.exit(1)
+end
+
+-- Sort history entries by training fitness (best first).
+local hist = {}
+for _, e in ipairs(pop_data.history) do
+	if e.genome then hist[#hist+1] = e end
+end
+table.sort(hist, function(a, b) return (a.fitness or 0) > (b.fitness or 0) end)
+
+local candidates = {}
+for idx = 1, math.min(top_n, #hist) do
+	candidates[idx] = hist[idx]
+end
+
+if #candidates == 0 then
+	io.stderr:write("[eval_top] no candidates with genomes in history\n")
+	os.exit(1)
+end
+
+print(string.format("[eval_top] evaluating top %d genomes for %d lives each",
+	#candidates, eval_lives))
+
+-- ============================================================
+-- Load game and run evaluations
+-- ============================================================
+local ok, err = xpcall(function()
+
+	local extinction = require "gamestates.extinction"
+	extinction.load()
+
+	local pop  = extinction.AutoPlayerPopulation
+	local ann_module = require "qpd.ann_neat"
+	local dt   = extinction.max_dt
+
+	-- Zero _random_init in case the population constructor set it.
+	pop._random_init = 0
+
+	-- Clear population history so eval entries are stored without competing
+	-- against the training history (which may have higher scores by luck).
+	pop._history             = {}
+	pop._history_fitness_sum = 0
+	if pop._species_history_count then
+		for k in pairs(pop._species_history_count) do
+			pop._species_history_count[k] = 0
+		end
+	end
+
+	local actor = pop._population[1]
+
+	local eval_results = {}
+
+	for idx, candidate in ipairs(candidates) do
+		-- Inject the candidate genome into the single active player.
+		local ann = ann_module.from_genome_data(candidate.genome)
+		actor:reset({ann = ann})
+		actor._life_count_done  = 0
+		actor._life_fitness_sum = 0.0
+
+		-- Run until this genome completes eval_lives lives (one replacement).
+		local prev_count = pop._count
+		while pop._count <= prev_count do
+			extinction.update(dt)
+		end
+
+		-- Capture the per-life average fitness from the latest history entry.
+		-- History is append-only while below max size, so the latest entry is last.
+		local entry = pop._history[#pop._history]
+		local ef    = entry and entry._fitness or 0.0
+
+		eval_results[idx] = {
+			eval_fitness     = ef,
+			training_fitness = candidate.fitness or 0,
+			genome           = candidate.genome,
+		}
+
+		io.write(string.format("[eval_top] %d/%d  train=%.4f  eval=%.4f\n",
+			idx, #candidates, candidate.fitness or 0, ef))
+		io.flush()
+	end
+
+	extinction.unload()
+
+	-- ============================================================
+	-- Pick best by eval fitness and export
+	-- ============================================================
+	table.sort(eval_results, function(a, b) return a.eval_fitness > b.eval_fitness end)
+	local best = eval_results[1]
+
+	print(string.format("[eval_top] best  eval_fitness=%.6f  training_fitness=%.6f",
+		best.eval_fitness, best.training_fitness))
+
+	-- Build ANN for the best genome (needed for vectors).
+	local best_ann    = ann_module.from_genome_data(best.genome)
+	local best_genome = best_ann:get_genome()
+
+	-- ---- JSON encoding (from tools/export_genome.lua) ----
+	local function enc_number(v)
+		if v ~= v then error("JSON: NaN") end
+		if v == math.huge or v == -math.huge then error("JSON: Inf") end
+		local s = string.format("%.17g", v)
+		assert(tonumber(s) == v, "JSON: %.17g did not round-trip")
+		return s
+	end
+	local function enc_string(v)
+		return '"' .. v:gsub('[%c"\\]', function(c)
+			local m = {['"']='\"',['\\']='\\\\',['\n']='\\n',['\r']='\\r',
+			           ['\t']='\\t',['\b']='\\b',['\f']='\\f'}
+			return m[c] or string.format('\\u%04x', c:byte())
+		end) .. '"'
+	end
+	local function is_array(t)
+		local n = 0
+		for k in pairs(t) do if type(k) ~= "number" then return false end; n=n+1 end
+		for j=1,n do if t[j]==nil then return false end end
+		return true, n
+	end
+	local encode
+	encode = function(v, indent)
+		indent = indent or ""
+		local ni = indent .. "  "
+		local tv = type(v)
+		if v == nil then return "null" end
+		if tv == "boolean" then return tostring(v) end
+		if tv == "number" then return enc_number(v) end
+		if tv == "string" then return enc_string(v) end
+		if tv ~= "table" then error("JSON: cannot encode "..tv) end
+		local arr, n = is_array(v)
+		if arr then
+			if n==0 then return "[]" end
+			local p={}; for j=1,n do p[j]=ni..encode(v[j],ni) end
+			return "[\n"..table.concat(p,",\n").."\n"..indent.."]"
+		end
+		local keys={}; for k in pairs(v) do
+			assert(type(k)=="string","JSON: object key must be string")
+			keys[#keys+1]=k
+		end
+		table.sort(keys)
+		if #keys==0 then return "{}" end
+		local p={}
+		for j,k in ipairs(keys) do p[j]=ni..enc_string(k)..": "..encode(v[k],ni) end
+		return "{\n"..table.concat(p,",\n").."\n"..indent.."}"
+	end
+
+	-- ---- Input vectors (from tools/export_genome.lua) ----
+	local n_inputs  = best_genome:get_n_inputs()
+	local n_outputs = best_genome:get_n_outputs()
+	local n_vectors = 50
+
+	local function make_vectors(ni, nv)
+		local vecs = {}
+		local function push(label, vals) vecs[#vecs+1] = {label=label, inputs=vals} end
+		local function filled(x) local t={} for _=1,ni do t[#t+1]=x end return t end
+		push("zeros",    filled(0))
+		push("ones",     filled(1))
+		push("neg_ones", filled(-1))
+		for j=1, math.min(ni,4) do
+			local t=filled(0); t[j]=1; push("one_hot_"..j, t)
+		end
+		push("zeros_again", filled(0))
+		push("ones_again",  filled(1))
+		local seed=20261219
+		local function next_rand()
+			seed=(1103515245*seed+12345)%2147483648
+			return (seed/2147483648)*2-1
+		end
+		while #vecs < nv do
+			local t={}; for _=1,ni do t[#t+1]=next_rand() end
+			push("lcg_"..#vecs, t)
+		end
+		return vecs
+	end
+
+	local vectors = make_vectors(n_inputs, n_vectors)
+
+	-- Count links and collisions.
+	local n_enabled, n_disabled, n_recurrent, n_y_col = 0, 0, 0, 0
+	for _, lg in ipairs(best_genome._links) do
+		if lg:is_enabled() then n_enabled=n_enabled+1 else n_disabled=n_disabled+1 end
+		if lg:is_recurrent() then n_recurrent=n_recurrent+1 end
+	end
+	do
+		local seen={}
+		for _, ng in ipairs(best_genome._neurons) do
+			local k=tostring(ng:get_x())..":"..tostring(ng:get_y())
+			if seen[k] then n_y_col=n_y_col+1 end; seen[k]=true
+		end
+	end
+
+	-- Neuron visit order.
+	local neuron_order={}
+	for _, layer in ipairs(best_ann._layers) do
+		for _, neuron in ipairs(layer) do neuron_order[#neuron_order+1]=neuron:get_id() end
+	end
+
+	-- Forward pass through all vectors.
+	for _, v in ipairs(vectors) do
+		local outs = best_ann:get_outputs(v.inputs)
+		local copy={}; for j=1,n_outputs do copy[j]=outs[j] end
+		v.outputs = copy
+		local state={}; local k=0
+		for _, layer in ipairs(best_ann._layers) do
+			for _, neuron in ipairs(layer) do
+				k=k+1; state[k]=neuron:get_output()
+			end
+		end
+		v.activations = state
+	end
+
+	-- Write output files.
+	local function write_file(path, text)
+		local f, fe = io.open(path, "w")
+		if not f then error("cannot write "..path..": "..tostring(fe)) end
+		f:write(text); f:close()
+		return #text
+	end
+
+	-- Make sure outdir exists.
+	os.execute('mkdir -p "' .. outdir .. '"')
+
+	local meta = {
+		source_population = pop_path,
+		eval_fitness      = best.eval_fitness,
+		training_fitness  = best.training_fitness,
+		eval_lives        = eval_lives,
+		top_n_evaluated   = #candidates,
+		n_inputs          = n_inputs,
+		n_outputs         = n_outputs,
+		first_layer_size  = #best_ann._layers[1],
+		last_layer_size   = #best_ann._layers[#best_ann._layers],
+		n_layers          = #best_ann._layers,
+		n_neurons         = best_genome:get_neuron_count(),
+		n_links_enabled   = n_enabled,
+		n_links_disabled  = n_disabled,
+		n_links_recurrent = n_recurrent,
+		n_y_collisions    = n_y_col,
+		neuron_order      = neuron_order,
+	}
+
+	local gb = write_file(outdir.."/genome.json",  encode(best.genome).."\n")
+	local vb = write_file(outdir.."/vectors.json",
+		encode({meta=meta, vectors=vectors}).."\n")
+	write_file(outdir.."/score.txt", string.format("%.6f", best.eval_fitness).."\n")
+
+	print(string.format("[eval_top] wrote genome.json (%d bytes)  vectors.json (%d bytes)",
+		gb, vb))
+	print(string.format("[eval_top] inputs/outputs %d/%d  layers %d  neurons %d",
+		n_inputs, n_outputs, #best_ann._layers, best_genome:get_neuron_count()))
+
+end, debug and debug.traceback or tostring)
+
+if not ok then
+	io.stderr:write("[eval_top] error: " .. tostring(err) .. "\n")
+	os.exit(1)
+end

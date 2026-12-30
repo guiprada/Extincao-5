@@ -299,9 +299,9 @@ staged.skill_ghost_hunt(pg_zero)
 t:eq(pg_zero._fitness, 0, "skill_ghost_hunt: all zero → fitness 0")
 
 -- ============================================================
--- 4f.  skill_unstuck  (fitness = cell_changes * 10)
---      Rewards constant motion; zero bonus for time in same cell.
---      Gap target = 7000, within the map's reachable range (~8840).
+-- 4f.  skill_unstuck  (fitness = visited_count * 100)
+--      Rewards unique cells; oscillation between 2 cells gives only 200.
+--      Gap target = 25 unique cells/life (cells_per_life from eval_top).
 -- ============================================================
 
 local function mock_player_u(visited, changes, updates)
@@ -317,33 +317,32 @@ local function mock_player_u(visited, changes, updates)
     }
 end
 
--- Always-moving agent: 1000 cell transitions → fitness = 10000.
-local pu_moving = mock_player_u(50, 1000, 1000)
-staged.skill_unstuck(pu_moving)
-t:eq(pu_moving._fitness, 1000 * 10,
-    "skill_unstuck: always-moving (1000 transitions)  →  " .. (1000*10))
+-- Explorer: 50 unique cells → fitness = 5000.
+local pu_explorer = mock_player_u(50, 1000, 1000)
+staged.skill_unstuck(pu_explorer)
+t:eq(pu_explorer._fitness, 50 * 100,
+    "skill_unstuck: 50 unique cells  →  " .. (50*100))
 
--- Completely stuck agent: 0 cell transitions → fitness = 0.
-local pu_stuck = mock_player_u(1, 0, 1000)
-staged.skill_unstuck(pu_stuck)
-t:eq(pu_stuck._fitness, 0,
-    "skill_unstuck: completely stuck (0 transitions)  →  0")
+-- Oscillator: same 1000 transitions but only 2 unique cells → fitness = 200.
+local pu_osc = mock_player_u(2, 1000, 1000)
+staged.skill_unstuck(pu_osc)
+t:eq(pu_osc._fitness, 2 * 100,
+    "skill_unstuck: oscillator (2 unique cells, 1000 changes)  →  " .. (2*100))
 
--- Moving agent beats stuck agent.
-t:ok(pu_moving._fitness > pu_stuck._fitness,
-    "skill_unstuck: moving (" .. pu_moving._fitness ..
-    ") > stuck (" .. pu_stuck._fitness .. ")")
+-- Explorer beats oscillator (even though both have same cell_changes).
+t:ok(pu_explorer._fitness > pu_osc._fitness,
+    "skill_unstuck: explorer (" .. pu_explorer._fitness ..
+    ") > oscillator (" .. pu_osc._fitness .. ")")
 
 -- Zero inputs.
 local pu_zero = mock_player_u(0, 0, 0)
 staged.skill_unstuck(pu_zero)
 t:eq(pu_zero._fitness, 0, "skill_unstuck: all zero → fitness 0")
 
--- Partial motion: 500 of 1000 ticks have cell transitions.
-local pu_half = mock_player_u(30, 500, 1000)
-staged.skill_unstuck(pu_half)
-t:eq(pu_half._fitness, 500 * 10,
-    "skill_unstuck: half-motion (500 transitions)  →  " .. (500*10))
+-- Gap target check: 25 cells gives gap < 0.3 (25/25 = 1.0, gap = 0).
+local pu_target = mock_player_u(25, 100, 500)
+staged.skill_unstuck(pu_target)
+t:eq(pu_target._fitness, 25 * 100, "skill_unstuck: target cells (25) → " .. (25*100))
 
 -- ============================================================
 -- 5.  strategy_name for the three staged modes

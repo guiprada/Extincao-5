@@ -1,48 +1,20 @@
 {
   "_docs": {
-    "mode": "'skill' while any gap >= gap_threshold; 'full_arena' when all 5 gaps < gap_threshold",
     "gap": "0 = matches specialist, 1 = much worse; switch to full_arena when all < 0.30",
-    "best_fitness": "best eval_fitness seen for this skill so far",
+    "best_fitness": "best quick-eval fitness seen for this skill",
     "rounds_trained": "number of skill training rounds completed"
   },
   "schema_version": 1,
-  "updated_at": null,
-  "seed": null,
-  "mode": null,
-  "current_skill": null,
+  "updated_at": "2026-12-30T19:16:04Z",
+  "seed": 99992,
+  "mode": "skill",
+  "current_skill": "skill_unstuck",
   "gap_threshold": 0.30,
   "skills": {
-    "skill_movement": {
-      "specialist_id": "baseline",
-      "gap": null,
-      "best_fitness": null,
-      "rounds_trained": 0
-    },
-    "skill_unstuck": {
-      "specialist_id": null,
-      "target": "stuck_ratio < 0.1",
-      "gap": null,
-      "best_fitness": null,
-      "rounds_trained": 0
-    },
-    "skill_pill_search": {
-      "specialist_id": "baseline_pill",
-      "gap": null,
-      "best_fitness": null,
-      "rounds_trained": 0
-    },
-    "skill_ghost_evasion": {
-      "specialist_id": "baseline_pill_ghost",
-      "gap": null,
-      "best_fitness": null,
-      "rounds_trained": 0
-    },
-    "skill_ghost_hunt": {
-      "specialist_id": "baseline_pill_ghost",
-      "target": "fitness >= 200 (>= 1 ghost eaten per life)",
-      "gap": null,
-      "best_fitness": null,
-      "rounds_trained": 0
-    }
+    "skill_movement":      { "gap": 0.8687, "best_fitness": 39.400000, "rounds_trained": 1 },
+    "skill_unstuck":       { "gap": 0.6008, "best_fitness": 998.000000, "rounds_trained": 1 },
+    "skill_pill_search":   { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 },
+    "skill_ghost_evasion": { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 },
+    "skill_ghost_hunt":    { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 }
   }
 }

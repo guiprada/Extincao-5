@@ -40,11 +40,13 @@ function staged.skill_pill_search(self)
 end
 
 -- Skill: unstuck — no ghosts, no pills.
--- Rewards every cell transition; zero bonus for time spent in same cell.
--- Max on the standard map ≈ 8840 (884 transitions × 10).  Gap target = 7000
--- (≈ 79 % motion rate), well inside the reachable range.
+-- Rewards unique cells visited (× 100).  Using cell_changes would let an
+-- agent score 10,000 by bouncing between two cells; using visited_count
+-- forces genuine exploration (max ≈ 88 × 100 = 8800 on the standard map).
+-- Gap target = 25 unique cells/life — an oscillating agent reaches ~2 and
+-- can never close the gap.
 function staged.skill_unstuck(self)
-	self._fitness = self:get_grid_cell_changes() * 10
+	self._fitness = self:get_visited_count() * 100
 end
 
 -- Skill: ghost hunt — 4 ghosts, 2 pills.

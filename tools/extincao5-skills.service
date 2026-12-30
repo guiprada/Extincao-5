@@ -34,25 +34,15 @@
 #   ~/portal/scripts/deploy_extinction.sh.  champion/genome.json (the default
 #   champion) is NEVER touched by the loop — that remains local's decision.
 #
-# Partial clone (when the full branch does not fit — reports/ is 2.4 GB):
+# Partial clone (~139 MB with qpd; avoids the 2.4 GB reports/ directory):
 #
-#   # Option A: sparse checkout (git >= 2.25)
 #   git clone --no-checkout --filter=blob:none \
 #       <remote> Extincao-5
 #   cd Extincao-5
 #   git sparse-checkout init --cone
 #   git sparse-checkout set --no-cone '/*' '!/reports'
 #   git checkout claude/cleanup-branch-issues-hTIeY
-#
-#   # Option B: full clone then delete reports/
-#   git clone --branch claude/cleanup-branch-issues-hTIeY <remote> Extincao-5
-#   cd Extincao-5
-#   rm -rf reports/
-#   # (reports/ is listed in .gitignore so git status stays clean)
-#
-#   # Either way, initialise qpd submodule then set it up:
 #   git submodule update --init qpd
-#   # (qpd lives at a separate remote; run_headless.lua needs it at ./qpd/)
 #
 # Memory policy: same as extincao5-train.service (512 M hard cap, no swap).
 

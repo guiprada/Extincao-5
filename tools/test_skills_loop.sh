@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # tools/test_skills_loop.sh
 #
-# Tests for train_skills.sh helper logic.  Covers four bugs found by local:
+# Tests for train_skills.sh.  Covers four bugs found by local:
 #   Bug 1 — prune on empty dir must not exit with error (set -e safe)
 #   Bug 2 — skill_runs_dir() maps each skill to the correct runs/ subdir
-#   Bug 3 — best/ is replaced only when new run is strictly better
+#   Bug 3 — best/ is replaced only when new run is strictly better (via eval_top)
 #   Bug 7 — prune_dirs removes old entries, leaving at most KEEP_DIRS
+#
+# Also runs a real smoke test: runs the actual train_skills.sh loop for
+# MAX_ROUNDS=2 with BUDGET_PER_SKILL=5 to verify it doesn't crash on startup
+# or on the first round (catches syntax errors, missing confs, etc.).
 #
 # Run from the project root:
 #   bash tools/test_skills_loop.sh
@@ -20,13 +24,17 @@ fail() { FAIL=$(( FAIL+1 )); echo "FAIL  $1" >&2; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-# ─── Bug 1: prune on empty dir does not kill set -e script ────────────────
+# ─── Helpers (mirror the actual functions from train_skills.sh) ───────────
+# These are LOCAL copies for unit-testing the helper logic only.
+# Bug 2 mapping is also checked against the script itself (smoke test).
+float_gt() { awk "BEGIN { exit !($1 > $2) }"; }
+
 prune_dirs() {
-    # Keeps the newest $2 subdirectories under $1; removes older ones.
     local parent="$1" keep="${2:-3}"
     local d count=0
     local dirs=()
     while IFS= read -r -d '' d; do
+        [[ "$(basename "$d")" == "best" ]] && continue
         dirs+=("$d")
     done < <(find "$parent" -maxdepth 1 -mindepth 1 -type d -print0 2>/dev/null \
              | sort -rz)
@@ -38,15 +46,6 @@ prune_dirs() {
     done
 }
 
-mkdir -p "$TMP/empty_skill"
-prune_dirs "$TMP/empty_skill" 3 \
-    && ok "bug1: prune_dirs on empty dir does not fail" \
-    || fail "bug1: prune_dirs on empty dir failed"
-
-# ─── Bug 2: skill_runs_dir mapping ────────────────────────────────────────
-# The game writes output to runs/<strategy_name>/<seed>/ where
-# strategy_name = neat_b1_<fitness_mode>.  The fitness mode is set by the
-# conf files, not by the skill name, so movement and evasion differ.
 skill_runs_dir() {
     case "$1" in
         skill_movement)      echo "neat_b1_stage1_movement" ;;
@@ -58,6 +57,22 @@ skill_runs_dir() {
     esac
 }
 
+update_best_if_better() {
+    local best_dir="$1" run_dir="$2" new_fitness="$3" prev_best="$4"
+    if float_gt "$new_fitness" "$prev_best"; then
+        cp "$run_dir/population.lua" "$best_dir/population.lua"
+        echo "updated"; return 0
+    fi
+    echo "kept"; return 1
+}
+
+# ─── Bug 1: prune on empty dir does not kill set -e script ────────────────
+mkdir -p "$TMP/empty_skill"
+prune_dirs "$TMP/empty_skill" 3 \
+    && ok "bug1: prune_dirs on empty dir does not fail" \
+    || fail "bug1: prune_dirs on empty dir failed"
+
+# ─── Bug 2: skill_runs_dir mapping (unit) ─────────────────────────────────
 check_mapping() {
     local skill="$1" expected="$2"
     local got
@@ -75,20 +90,7 @@ check_mapping skill_pill_search   "neat_b1_skill_pill_search"
 check_mapping skill_ghost_evasion "neat_b1_stage2_evasion"
 check_mapping skill_ghost_hunt    "neat_b1_skill_ghost_hunt"
 
-# ─── Bug 3: best/ updated only when strictly better ───────────────────────
-float_gt() { awk "BEGIN { exit !($1 > $2) }"; }
-
-update_best_if_better() {
-    local best_dir="$1" run_dir="$2" new_fitness="$3" prev_best="$4"
-    if float_gt "$new_fitness" "$prev_best"; then
-        cp "$run_dir/population.lua" "$best_dir/population.lua"
-        echo "updated"
-        return 0
-    fi
-    echo "kept"
-    return 1
-}
-
+# ─── Bug 3: best/ updated only when strictly better (unit) ────────────────
 BEST="$TMP/best"; RUN="$TMP/run"
 mkdir -p "$BEST" "$RUN"
 echo "population_lua_content = {fitness = 50}" > "$BEST/population.lua"
@@ -104,7 +106,6 @@ RESULT=$(update_best_if_better "$BEST" "$RUN" "80" "50" || true)
     && ok "bug3: better run (80 > 50) replaces best/" \
     || fail "bug3: better run did not replace best/ (got '$RESULT')"
 
-# Equal fitness: must NOT replace.
 RESULT=$(update_best_if_better "$BEST" "$RUN" "50" "50" || true)
 [ "$RESULT" = "kept" ] \
     && ok "bug3: equal fitness (50 == 50) does not replace best/" \
@@ -123,19 +124,97 @@ COUNT=$(find "$RUNS" -maxdepth 1 -mindepth 1 -type d | wc -l)
     && ok "bug7: prune_dirs leaves exactly 3 entries (had 5)" \
     || fail "bug7: prune_dirs left $COUNT entries, expected 3"
 
-# No-op when already at target.
 prune_dirs "$RUNS" 3
 COUNT=$(find "$RUNS" -maxdepth 1 -mindepth 1 -type d | wc -l)
 [ "$COUNT" -eq 3 ] \
     && ok "bug7: prune_dirs is a no-op when count == keep" \
     || fail "bug7: prune_dirs changed count to $COUNT when it should be 3"
 
-# Empty dir regression (bug 1 again, via prune_dirs).
 EMPTY="$TMP/runs/empty_strategy"
 mkdir -p "$EMPTY"
 prune_dirs "$EMPTY" 3 \
     && ok "bug7: prune_dirs on empty strategy dir does not fail" \
     || fail "bug7: prune_dirs on empty strategy dir failed"
+
+# Bug 7 + bug 6: prune never removes best/.
+SKIP="$TMP/skip_test"
+mkdir -p "$SKIP/best"
+mkdir -p "$SKIP/run_001" "$SKIP/run_002" "$SKIP/run_003" "$SKIP/run_004"
+echo "checkpoint" > "$SKIP/best/population.lua"
+prune_dirs "$SKIP" 2
+[ -d "$SKIP/best" ] \
+    && ok "bug7+6: prune_dirs never removes best/ directory" \
+    || fail "bug7+6: prune_dirs removed best/"
+
+# ─── Syntax check ─────────────────────────────────────────────────────────
+bash -n tools/train_skills.sh \
+    && ok "syntax: train_skills.sh passes bash -n syntax check" \
+    || fail "syntax: train_skills.sh has syntax errors"
+
+# ─── Smoke test: run the real script for 2 rounds with minimal budget ─────
+# Tests that the script actually starts, selects a skill, runs a Lua training
+# round, compares fitness via eval_top, and exits cleanly via MAX_ROUNDS.
+# This catches bugs invisible to bash -n (spaces before =, wrong logic, etc.)
+echo ""
+echo "── smoke test: 2 rounds, 5 players ──"
+SMOKE_SEED=99991
+SMOKE_LOG="$TMP/smoke.log"
+
+# Preserve git-tracked files before the smoke test modifies them.
+RANKING_BACKUP="$TMP/ranking.json.backup"
+cp web/extinction/champions/ranking.json "$RANKING_BACKUP"
+
+if MAX_ROUNDS=2 BUDGET_PER_SKILL=5 \
+   timeout 480 bash tools/train_skills.sh "$SMOKE_SEED" > "$SMOKE_LOG" 2>&1; then
+    ok "smoke: train_skills.sh 2 rounds exited 0"
+else
+    EXIT_CODE=$?
+    echo "--- smoke log (last 30 lines) ---"
+    tail -30 "$SMOKE_LOG" >&2
+    fail "smoke: train_skills.sh 2 rounds exited ${EXIT_CODE}"
+fi
+
+# Verify expected artefacts were written.
+if grep -q '^\[train_skills\] .*round.*done' "$SMOKE_LOG"; then
+    ok "smoke: at least one round completed"
+else
+    fail "smoke: no round completion line in log"
+fi
+
+if grep -q '^\[train_skills\] .*selected:' "$SMOKE_LOG"; then
+    ok "smoke: skill selection logged"
+else
+    fail "smoke: skill selection line not found in log"
+fi
+
+STATE_F="web/extinction/skill_status.json"
+if [ -f "$STATE_F" ]; then
+    ok "smoke: skill_status.json written"
+else
+    fail "smoke: skill_status.json not written"
+fi
+
+# Clean up smoke test artefacts (restore git-tracked files, remove training dirs).
+cp "$RANKING_BACKUP" web/extinction/champions/ranking.json
+rm -rf \
+    "training/skills_seed.txt" \
+    "training/skills/skill_movement" \
+    "training/skills/skill_unstuck" \
+    "training/skills/skill_pill_search" \
+    "training/skills/skill_ghost_evasion" \
+    "training/skills/skill_ghost_hunt" \
+    "training/skills/full_arena" \
+    "runs/neat_b1_stage1_movement/${SMOKE_SEED}" \
+    "runs/neat_b1_skill_unstuck/${SMOKE_SEED}" \
+    "runs/neat_b1_skill_pill_search/${SMOKE_SEED}" \
+    "runs/neat_b1_stage2_evasion/${SMOKE_SEED}" \
+    "runs/neat_b1_skill_ghost_hunt/${SMOKE_SEED}" \
+    "web/extinction/champions/b1_skill_movement" \
+    "web/extinction/champions/b1_skill_unstuck" \
+    "web/extinction/champions/b1_skill_pill_search" \
+    "web/extinction/champions/b1_skill_ghost_evasion" \
+    "web/extinction/champions/b1_skill_ghost_hunt" \
+    2>/dev/null || true
 
 # ─── Summary ──────────────────────────────────────────────────────────────
 echo ""

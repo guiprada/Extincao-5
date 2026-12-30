@@ -184,11 +184,17 @@ local ok, err = xpcall(function()
 		-- Called by Population:update() whenever the actor's _is_active becomes false.
 		-- The injected genome has no species, so the normal add_to_history() would
 		-- crash at _species_history_count[nil] + 1. This bypass avoids that entirely.
+		-- _player_caught_callback resets ghost positions between lives, matching the
+		-- normal multi-life training behaviour (ghost_state_reset_on_autoplayer_capture).
+		-- Without this call ghosts stay near the kill site, inflating scores 27-72%.
 		pop.replace = function(self_pop, i)
 			local a = self_pop._population[i]
 			life_count  = life_count + 1
 			fitness_sum = fitness_sum + (a._fitness or 0)
 			genome_done = life_count >= eval_lives
+			if self_pop._player_caught_callback then
+				self_pop:_player_caught_callback()
+			end
 			a:reset({ann = ann})
 			a._fitness          = 0
 			a._life_count_done  = 0

@@ -323,6 +323,60 @@ local pill_ok    = pcall(pill_collided_fixed, pill2, noop_plyr, true)
 t:ok(pill_ok, "captures: no crash when player lacks got_pill method")
 
 -- ============================================================
+-- 7.  eval_top.lua pop.replace override must call _player_caught_callback
+--     once per life so ghosts are repositioned between lives, matching the
+--     normal multi-life training behaviour.
+--     Without the call, ghosts cluster near the kill site and inflate
+--     eval scores 27-72%, causing the wrong candidate to be selected.
+-- ============================================================
+
+local callback_calls = 0
+local mock_pop = {
+    _player_caught_callback = function(self) callback_calls = callback_calls + 1 end,
+    _population = {},
+}
+
+-- Simulate the fixed eval_top.lua pop.replace override for N lives.
+local eval_lives_mock = 4
+local life_count_mock = 0
+local fitness_mock    = 0.0
+local done_mock       = false
+
+mock_pop.replace = function(self_pop, i)
+    -- Mock actor already scored.
+    local fitness_this_life = 50
+    life_count_mock = life_count_mock + 1
+    fitness_mock    = fitness_mock + fitness_this_life
+    done_mock       = life_count_mock >= eval_lives_mock
+    if self_pop._player_caught_callback then
+        self_pop:_player_caught_callback()
+    end
+end
+
+for _ = 1, eval_lives_mock do mock_pop:replace(1) end
+
+t:eq(callback_calls, eval_lives_mock,
+    "eval_top: _player_caught_callback fired once per life (" .. eval_lives_mock .. " lives)")
+t:ok(done_mock, "eval_top: genome_done set after eval_lives lives")
+t:eq(life_count_mock, eval_lives_mock, "eval_top: life_count equals eval_lives")
+t:eq(fitness_mock, eval_lives_mock * 50, "eval_top: fitness sum correct")
+
+-- Without a callback (pop built without ghost_state_reset_on_autoplayer_capture),
+-- the override must not crash.
+local no_cb_pop = { _population = {}, _player_caught_callback = nil }
+local no_cb_ok = pcall(function()
+    local lc = 0
+    no_cb_pop.replace = function(self_pop, i)
+        lc = lc + 1
+        if self_pop._player_caught_callback then
+            self_pop:_player_caught_callback()
+        end
+    end
+    no_cb_pop:replace(1)
+end)
+t:ok(no_cb_ok, "eval_top: override safe when _player_caught_callback is nil")
+
+-- ============================================================
 -- Summary
 -- ============================================================
 

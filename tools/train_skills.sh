@@ -37,7 +37,7 @@
 #  3. update_ranking.py: upsert entry in ranking.json.
 #  4. Run three browser pages via tools/anntest.sh (gate).
 #  5. If pass: copy to portal, run ~/portal/scripts/deploy_extinction.sh.
-#  6. If fail: abort deploy; portal is NOT updated.
+#  6. If fail: roll back ranking.json and champion dir so next publish is clean.
 #
 # NEVER writes champion/genome.json — that is local's exclusive right.
 #
@@ -46,6 +46,12 @@
 #   bash tools/train_skills.sh          # loops forever; seeds from state file
 #   bash tools/train_skills.sh SEED     # start with specific seed
 #   MAX_ROUNDS=N bash tools/train_skills.sh   # run N rounds then exit (for tests)
+#
+# Env overrides (for test isolation)
+# ───────────────────────────────────
+#   SKILLS_DIR=/tmp/x  — override default training/skills/
+#   STATE_FILE=/tmp/y  — override default web/extinction/skill_status.json
+#   NO_PUBLISH=1       — skip publish_best entirely (for smoke tests)
 #
 # Service: see tools/extincao5-skills.service
 
@@ -65,9 +71,10 @@ if ! command -v luajit &>/dev/null; then
 fi
 
 # ─── Constants ────────────────────────────────────────────────────────────
-SKILLS_DIR="training/skills"
+# SKILLS_DIR and STATE_FILE can be overridden by env for test isolation.
+SKILLS_DIR="${SKILLS_DIR:-training/skills}"
+STATE_FILE="${STATE_FILE:-web/extinction/skill_status.json}"
 RANKING="web/extinction/champions/ranking.json"
-STATE_FILE="web/extinction/skill_status.json"
 PORTAL_WEB="${HOME}/portal/web/extinction"
 DEPLOY_SCRIPT="${HOME}/portal/scripts/deploy_extinction.sh"
 MIN_DISK_MB=400
@@ -76,14 +83,17 @@ KEEP_NEAT_RUNS=3    # directories to keep per strategy under runs/neat_b1_*/
 BUDGET_PER_SKILL=${BUDGET_PER_SKILL:-5000}
 EVAL_TOP_N=10
 EVAL_LIVES=500
-EVAL_QUICK_N=5
-EVAL_QUICK_LIVES=20
+EVAL_QUICK_N=5      # used by eval_skill() for gap estimation
+EVAL_QUICK_LIVES=50
+EVAL_COMPARE_N=5    # used by train_skill() for new vs current comparison
+EVAL_COMPARE_LIVES=100
 GAP_THRESHOLD="0.30"
 MAX_ROUNDS=${MAX_ROUNDS:-0}  # 0 = run forever; > 0 = limit for tests
+NO_PUBLISH="${NO_PUBLISH:-}" # set to any non-empty value to skip publish
 
 # Reference specialist targets for gap calculations (skill-specific arenas).
 SPEC_MOVEMENT_CELLS="30"      # cells/life target for no-ghost arena
-SPEC_UNSTUCK_CELLS="25"       # cells/life target for no-ghost arena (oscillation fix)
+SPEC_UNSTUCK_CELLS="25"       # cells/life target (oscillation fix — unique cells)
 SPEC_GHOST_LIFETIME="2.504"   # avg lifetime target for ghost-evasion arena
 SPEC_PILL_PER_LIFE="1.0"      # pills/life target for no-ghost/pill arena
 SPEC_GHOST_PER_LIFE="1.0"     # ghosts/life target for ghost-hunt arena
@@ -133,7 +143,7 @@ skill_conf() {
         skill_pill_search)   echo "--conf-file tools/train_b1.conf --conf-file tools/train_skill_pill_search.conf" ;;
         skill_ghost_evasion) echo "--conf-file tools/train_b1.conf --conf-file tools/train_stage2.conf" ;;
         skill_ghost_hunt)    echo "--conf-file tools/train_b1.conf --conf-file tools/train_skill_ghost_hunt.conf" ;;
-        stage3_full)         echo "$FULL_EVAL_CONFS" ;;
+        full_arena)          echo "$FULL_EVAL_CONFS" ;;
     esac
 }
 
@@ -147,7 +157,7 @@ skill_runs_dir() {
         skill_pill_search)   echo "neat_b1_skill_pill_search" ;;
         skill_ghost_evasion) echo "neat_b1_stage2_evasion" ;;
         skill_ghost_hunt)    echo "neat_b1_skill_ghost_hunt" ;;
-        stage3_full)         echo "neat_b1_stage3_full" ;;
+        full_arena)          echo "neat_b1_stage3_full" ;;
     esac
 }
 
@@ -158,7 +168,7 @@ prune_dirs() {
     local d count=0
     local dirs=()
     while IFS= read -r -d '' d; do
-        [[ "$(basename "$d")" == "best" ]] && continue  # Bug 6 fix: protect best/
+        [[ "$(basename "$d")" == "best" ]] && continue  # never prune best/
         dirs+=("$d")
     done < <(find "$parent" -maxdepth 1 -mindepth 1 -type d -print0 2>/dev/null \
              | sort -rz)   # newest first
@@ -174,7 +184,7 @@ prune_dirs() {
 prune_runs_dir() {
     local SK runs_subdir
     for SK in skill_movement skill_unstuck skill_pill_search \
-              skill_ghost_evasion skill_ghost_hunt stage3_full; do
+              skill_ghost_evasion skill_ghost_hunt full_arena; do
         runs_subdir=$(skill_runs_dir "$SK")
         if [ -d "runs/${runs_subdir}" ]; then
             prune_dirs "runs/${runs_subdir}" "$KEEP_NEAT_RUNS"
@@ -185,10 +195,9 @@ prune_runs_dir() {
 prune_skill_runs() {
     local SK
     for SK in skill_movement skill_unstuck skill_pill_search \
-              skill_ghost_evasion skill_ghost_hunt; do
+              skill_ghost_evasion skill_ghost_hunt full_arena; do
         prune_dirs "${SKILLS_DIR}/${SK}" "$KEEP_SKILL_RUNS"
     done
-    prune_dirs "${SKILLS_DIR}/full_arena" "$KEEP_SKILL_RUNS"
 }
 
 check_disk() {
@@ -231,9 +240,8 @@ safe_update_best() {
 recover_best_dirs() {
     local SK best_dir old_dir
     for SK in skill_movement skill_unstuck skill_pill_search \
-              skill_ghost_evasion skill_ghost_hunt; do
+              skill_ghost_evasion skill_ghost_hunt full_arena; do
         best_dir="${SKILLS_DIR}/${SK}/best"
-        # Collect any leftover old dirs.
         for old_dir in "${SKILLS_DIR}/${SK}/best_old_"* ; do
             [ -d "$old_dir" ] || continue
             if [ ! -d "$best_dir" ]; then
@@ -243,9 +251,25 @@ recover_best_dirs() {
                 rm -rf "$old_dir"
             fi
         done
-        # Remove any incomplete new dirs.
         for old_dir in "${SKILLS_DIR}/${SK}/best_new_"* ; do
             [ -d "$old_dir" ] && rm -rf "$old_dir" || true
+        done
+    done
+}
+
+# Clean up stale temp dirs from previous crashed runs (publish_*, eval_*, qe_*).
+# Each ~1 MB; without cleanup they accumulate and waste disk.
+cleanup_stale_dirs() {
+    local SK dir
+    for SK in skill_movement skill_unstuck skill_pill_search \
+              skill_ghost_evasion skill_ghost_hunt full_arena; do
+        for dir in \
+            "${SKILLS_DIR}/${SK}/publish_"* \
+            "${SKILLS_DIR}/${SK}/eval_"* \
+            "${SKILLS_DIR}/${SK}/qe_"*; do
+            [ -d "$dir" ] || continue
+            echo "[train_skills] cleaning stale temp dir: ${dir}"
+            rm -rf "$dir"
         done
     done
 }
@@ -294,51 +318,50 @@ update_state_all() {
 }
 
 # ─── Parse metrics from [eval_top] best line ──────────────────────────────
-# Bug 1 fix: NO spaces before = (spaces in the old version killed the script)
 parse_metric() {
     echo "$1" | sed -n "s/.*${2}=\([0-9.]*\).*/\1/p" | head -1
 }
 
-# ─── Quick eval: run eval_top on a population, return eval_fitness ─────────
-# Used by train_skill() to compare new run vs current best without
-# reading fitness from population.lua (which uses a different format).
-# Bug 3 fix: measure fitness via eval_top, not by parsing population.lua.
-quick_eval_fitness() {
-    local pop_path="$1" skill="$2"
-    local confs tmp_dir log line
+# ─── Evaluate a population; returns eval_fitness on stdout ────────────────
+# Bug 2 fix: generalised to accept N and lives so train_skill() can measure
+# both old-best and new-run in the same context (fair paired comparison).
+# Bug 3 fix: fitness always comes from eval_top — never from population.lua.
+eval_population() {
+    local pop_path="$1" skill="$2" n="$3" lives="$4"
+    local confs tmp_dir log line f
     confs=$(skill_conf "$skill")
-    tmp_dir="${SKILLS_DIR}/${skill}/qe_$$"
-    mkdir -p "$tmp_dir"
-    log=$(luajit tools/eval_top.lua "$pop_path" \
-              "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES" "$tmp_dir" $confs 2>&1) || true
+    tmp_dir=$(mktemp -d "${SKILLS_DIR}/${skill}/qe_XXXXXX")
+    log=$(luajit tools/eval_top.lua "$pop_path" "$n" "$lives" "$tmp_dir" $confs 2>&1) || true
     rm -rf "$tmp_dir"
     line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
-    local f
     f=$(parse_metric "$line" "eval_fitness")
     echo "${f:-0}"
 }
 
-# ─── Lightweight eval: refresh gap and best_fitness for one skill ──────────
+# Quick eval (gap estimation — not comparison).
+quick_eval_fitness() {
+    eval_population "$1" "$2" "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES"
+}
+
+# ─── Lightweight eval: refresh gap for one skill ──────────────────────────
+# Bug 2 fix: eval_skill no longer signals "new best" just from remeasurement.
+# It only computes the gap and updates the displayed best_fitness to the
+# latest measured value.  Improvement detection lives in train_skill().
 eval_skill() {
     local skill="$1"
     local best_dir="${SKILLS_DIR}/${skill}/best"
     [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] || return 0
 
-    local confs
+    local confs tmp_dir log best_line
     confs=$(skill_conf "$skill")
-    local tmp_dir="${SKILLS_DIR}/${skill}/eval_$$"
-    mkdir -p "$tmp_dir"
-
-    local log
+    tmp_dir=$(mktemp -d "${SKILLS_DIR}/${skill}/eval_XXXXXX")
     log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
-              "$EVAL_QUICK_N" 50 "$tmp_dir" $confs 2>&1) || true
+              "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES" "$tmp_dir" $confs 2>&1) || true
     rm -rf "$tmp_dir"
 
-    local best_line
     best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
     [ -n "$best_line" ] || return 0
 
-    # Bug 1 fix: no spaces before = in variable assignments.
     local fitness cells lifetime pills ghosts gap
     fitness=$(parse_metric "$best_line" "eval_fitness")
     cells=$(parse_metric "$best_line" "cells_per_life")
@@ -353,8 +376,8 @@ eval_skill() {
                                if(g<0)g=0; printf \"%.4f\",g }")
             ;;
         skill_unstuck)
-            # Bug 4 fix: use cells_per_life (unique cells) so an agent that
-            # oscillates between 2 cells never closes this gap.
+            # Bug 4 fix (prev round): use cells_per_life (unique cells) so an agent
+            # oscillating between 2 cells never closes this gap.
             gap=$(awk "BEGIN { g=1-${cells}/${SPEC_UNSTUCK_CELLS}; \
                                if(g<0)g=0; if(g>1)g=1; printf \"%.4f\",g }")
             ;;
@@ -377,21 +400,21 @@ eval_skill() {
          " cells=${cells} lifetime=${lifetime} pills=${pills} ghosts=${ghosts}" \
          " gap=${gap}"
     set_gap "$skill" "$gap"
-
-    local prev_best
-    prev_best=$(get_best "$skill")
-    if float_gt "${fitness:-0}" "${prev_best}"; then
-        set_best "$skill" "$fitness"
-        echo "[train_skills] new best for ${skill}: ${fitness} > ${prev_best}"
-        return 0   # signals "new best"
-    fi
-    return 1
+    # Update displayed best_fitness to the current measurement (accurate display).
+    set_best "$skill" "${fitness:-0}"
+    return 0
 }
 
 # ─── Train one skill round ─────────────────────────────────────────────────
-# Bug 2 fix: skill_runs_dir() maps each skill to the correct runs/ subdir.
-# Bug 3 fix: compare via eval_top (not population.lua field parsing).
-# Bug 6 fix: safe_update_best() protects best/ from crash-induced corruption.
+# Bug 1 fix (this round): removed --clear-history — the history holds the best
+#   genomes from prior rounds and is essential for resumption to work.
+#   With --clear-history, a resumed run restarts from scratch every time, which
+#   is why fitness dropped from 181 to 59–138 (1,500 players) and 57–138
+#   (5,000 players) during local testing.
+# Bug 2 fix: compare new vs current by measuring BOTH in the same eval run;
+#   never compare against a stored score that may have been inflated by luck.
+# Bug 3 fix (prev round): fitness measured via eval_top (not population.lua field).
+# Bug 6 fix (prev round): safe_update_best() protects best/ from crash corruption.
 TRAIN_IMPROVED=false
 train_skill() {
     local skill="$1"
@@ -407,7 +430,7 @@ train_skill() {
         echo "[train_skills] $(stamp)  ${skill}: resume from best"
         $RUN run_headless.lua \
             --seed "$SEED" --players "$BUDGET_PER_SKILL" \
-            --resume "$best_dir" --clear-history \
+            --resume "$best_dir" \
             --conf autoplayer_initial_random_population_size=0 \
             $confs
     else
@@ -417,21 +440,42 @@ train_skill() {
             $confs
     fi
 
-    # Bug 3 fix: measure fitness via eval_top (not by reading population.lua,
-    # which uses a file format that lacks a simple top-level fitness field).
-    if [ -f "${run_out_dir}/population.lua" ]; then
-        local new_fitness prev_best
-        new_fitness=$(quick_eval_fitness "${run_out_dir}/population.lua" "$skill")
-        prev_best=$(get_best "$skill")
-        if float_gt "${new_fitness}" "${prev_best}"; then
-            # Bug 6 fix: use atomic swap so a crash never leaves best/ corrupted.
-            safe_update_best "$skill" "$run_out_dir"
-            set_best "$skill" "$new_fitness"
-            echo "[train_skills] $(stamp)  ${skill}: best updated  ${new_fitness} > ${prev_best}"
-            TRAIN_IMPROVED=true
-        else
-            echo "[train_skills] $(stamp)  ${skill}: run did not improve (${new_fitness} <= ${prev_best})"
-        fi
+    if [ ! -f "${run_out_dir}/population.lua" ]; then
+        echo "[train_skills] $(stamp)  ${skill}: no population written — skipping comparison"
+        local rounds
+        rounds=$(( $(get_rounds "$skill") + 1 ))
+        set_rounds "$skill" "$rounds"
+        echo "[train_skills] $(stamp)  ${skill}: round ${rounds} done"
+        return
+    fi
+
+    # Bug 2 fix: measure new run AND current best with the same eval (paired
+    # comparison), so a lucky historical measurement cannot block a genuinely
+    # better new one.
+    local new_fitness cur_fitness
+    new_fitness=$(eval_population "${run_out_dir}/population.lua" "$skill" \
+                  "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
+
+    if [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ]; then
+        cur_fitness=$(eval_population "${best_dir}/population.lua" "$skill" \
+                      "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
+        echo "[train_skills] $(stamp)  ${skill}: compare  new=${new_fitness}  cur=${cur_fitness}"
+    else
+        cur_fitness="-1"
+        echo "[train_skills] $(stamp)  ${skill}: first run  new=${new_fitness}"
+    fi
+
+    if float_gt "${new_fitness}" "${cur_fitness}"; then
+        # Bug 6 fix (prev round): atomic swap so crash never corrupts best/.
+        safe_update_best "$skill" "$run_out_dir"
+        set_best "$skill" "$new_fitness"
+        echo "[train_skills] $(stamp)  ${skill}: best updated  ${new_fitness} > ${cur_fitness}"
+        TRAIN_IMPROVED=true
+    else
+        # Update stored best to the current fair measurement so it cannot drift
+        # up purely from lucky remeasurements.
+        set_best "$skill" "$cur_fitness"
+        echo "[train_skills] $(stamp)  ${skill}: run did not improve  (${new_fitness} <= ${cur_fitness})"
     fi
 
     local rounds
@@ -456,10 +500,18 @@ run_page_tests() {
 }
 
 # ─── Publish a skill's best genome to ranking and deploy ─────────────────
-# Bug 5 fix: ranking eval uses FULL GAME config (stage3: 4 ghosts + 2 pills)
-#            so every ranking entry is comparable with the specialists.
-# Bug 4 fix (minor): portal copy now happens AFTER page tests pass.
+# Bug 5 fix (prev round): ranking eval uses FULL GAME config (stage3: 4 ghosts
+#   + 2 pills) so every ranking entry is comparable with the specialists.
+# Bug 4 fix (this round): if page tests fail, roll back ranking.json and the
+#   champion dir to the state before this publish so the broken entry cannot
+#   block future publishes for other skills.
+# NO_PUBLISH env var: skip entirely (for smoke tests — avoids touching repo files).
 publish_best() {
+    if [ -n "$NO_PUBLISH" ]; then
+        echo "[train_skills] NO_PUBLISH set — skipping publish for ${1}"
+        return 0
+    fi
+
     local skill="$1"
     local best_dir="${SKILLS_DIR}/${skill}/best"
     [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] || {
@@ -470,7 +522,6 @@ publish_best() {
     local pub_dir="${SKILLS_DIR}/${skill}/publish_$$"
     mkdir -p "$pub_dir"
 
-    # Bug 5 fix: use full game config for ranking eval (not skill-specific config).
     echo "[train_skills] $(stamp)  publish ${skill}: full-game eval (${EVAL_TOP_N}x${EVAL_LIVES} lives)"
     local log best_line fitness cells lifetime pills ghosts
     log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
@@ -478,7 +529,6 @@ publish_best() {
     echo "$log" | tail -4
 
     best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
-    # Bug 1 fix: no spaces before = in variable assignments.
     fitness=$(parse_metric "$best_line" "eval_fitness")
     cells=$(parse_metric "$best_line" "cells_per_life")
     lifetime=$(parse_metric "$best_line" "avg_lifetime_s")
@@ -494,6 +544,22 @@ publish_best() {
     local entry_id="b1_${skill}"
     local champ_dir="web/extinction/champions/${entry_id}"
     mkdir -p "$champ_dir"
+
+    # Bug 4 fix: snapshot state BEFORE we modify anything so we can roll back
+    # if page tests fail (a broken genome in ranking.json would block every
+    # subsequent publish for all skills).
+    local ranking_bak="${pub_dir}/ranking.json.bak"
+    local old_genome_bak="${pub_dir}/old_genome.json"
+    local old_vectors_bak="${pub_dir}/old_vectors.json"
+    local had_genome=false
+    cp "$RANKING" "$ranking_bak"
+    if [ -f "${champ_dir}/genome.json" ]; then
+        cp "${champ_dir}/genome.json" "$old_genome_bak"
+        had_genome=true
+        [ -f "${champ_dir}/vectors.json" ] && \
+            cp "${champ_dir}/vectors.json" "$old_vectors_bak" || true
+    fi
+
     cp "$genome_src" "${champ_dir}/genome.json"
     [ -f "${pub_dir}/vectors.json" ] && \
         cp "${pub_dir}/vectors.json" "${champ_dir}/vectors.json" || true
@@ -507,19 +573,31 @@ publish_best() {
         "$genome_path" "$fitness" "$n_lives" \
         "$cells" "$lifetime" "$pills" "$ghosts" \
         && echo "[train_skills] ranking.json updated: ${entry_id}  eval_fitness=${fitness}" \
-        || { echo "[train_skills] WARNING: ranking.json update failed" >&2; rm -rf "$pub_dir"; return 1; }
+        || {
+            echo "[train_skills] WARNING: ranking.json update failed — rolling back" >&2
+            cp "$ranking_bak" "$RANKING"
+            if $had_genome; then
+                cp "$old_genome_bak" "${champ_dir}/genome.json"
+                [ -f "$old_vectors_bak" ] && cp "$old_vectors_bak" "${champ_dir}/vectors.json" || true
+            else
+                rm -rf "$champ_dir"
+            fi
+            rm -rf "$pub_dir"; return 1
+        }
 
     update_state_all
 
-    # Bug 4 fix (minor): run page tests BEFORE copying to portal so a test
-    # failure doesn't leave the portal with a half-updated state.
+    # Bug 4 fix: page tests run BEFORE portal copy.  If they fail, roll back
+    # ranking.json and the champion dir so the broken entry doesn't persist.
     if run_page_tests; then
         if [ -d "$PORTAL_WEB" ]; then
             echo "[train_skills] $(stamp)  copying to portal"
             mkdir -p "${PORTAL_WEB}/champions/${entry_id}"
-            cp "${champ_dir}/genome.json"   "${PORTAL_WEB}/champions/${entry_id}/genome.json"
+            cp "${champ_dir}/genome.json" \
+               "${PORTAL_WEB}/champions/${entry_id}/genome.json"
             [ -f "${champ_dir}/vectors.json" ] && \
-                cp "${champ_dir}/vectors.json" "${PORTAL_WEB}/champions/${entry_id}/vectors.json" || true
+                cp "${champ_dir}/vectors.json" \
+                   "${PORTAL_WEB}/champions/${entry_id}/vectors.json" || true
             cp "$RANKING"    "${PORTAL_WEB}/champions/ranking.json"
             cp "$STATE_FILE" "${PORTAL_WEB}/skill_status.json"
         else
@@ -535,7 +613,16 @@ publish_best() {
             echo "[train_skills] deploy script absent — no deploy"
         fi
     else
-        echo "[train_skills] WARNING: page tests failed — NOT deploying, portal NOT updated" >&2
+        # Bug 4 fix: roll back ranking.json and champion dir so this broken
+        # entry doesn't block subsequent publishes for other skills.
+        echo "[train_skills] WARNING: page tests failed — rolling back ranking and champion dir" >&2
+        cp "$ranking_bak" "$RANKING"
+        if $had_genome; then
+            cp "$old_genome_bak" "${champ_dir}/genome.json"
+            [ -f "$old_vectors_bak" ] && cp "$old_vectors_bak" "${champ_dir}/vectors.json" || true
+        else
+            rm -rf "$champ_dir"
+        fi
         rm -rf "$pub_dir"
         return 1
     fi
@@ -550,6 +637,7 @@ CURRENT_SKILL=""
 ROUNDS_DONE=0
 
 recover_best_dirs
+cleanup_stale_dirs
 echo "[train_skills] $(stamp)  starting skill loop  seed=${SEED}"
 
 while true; do
@@ -571,27 +659,46 @@ while true; do
     done
 
     if $ALL_READY; then
-        CURRENT_MODE="full_arena"; CURRENT_SKILL="stage3_full"
+        CURRENT_MODE="full_arena"; CURRENT_SKILL="full_arena"
         update_state_all
         echo "[train_skills] $(stamp)  ALL 5 GAPS < ${GAP_THRESHOLD} — running full arena"
 
-        local_runs_subdir=$(skill_runs_dir "stage3_full")
+        local_runs_subdir=$(skill_runs_dir "full_arena")
         local_run_out="runs/${local_runs_subdir}/${SEED}"
         mkdir -p "$local_run_out"
 
-        $RUN run_headless.lua \
-            --seed "$SEED" --players "$BUDGET_PER_SKILL" \
-            $FULL_EVAL_CONFS
+        local_best="${SKILLS_DIR}/full_arena/best"
+        if [ -d "$local_best" ] && [ -f "${local_best}/population.lua" ]; then
+            echo "[train_skills] $(stamp)  full_arena: resume from best"
+            $RUN run_headless.lua \
+                --seed "$SEED" --players "$BUDGET_PER_SKILL" \
+                --resume "$local_best" \
+                --conf autoplayer_initial_random_population_size=0 \
+                $FULL_EVAL_CONFS
+        else
+            echo "[train_skills] $(stamp)  full_arena: fresh start"
+            $RUN run_headless.lua \
+                --seed "$SEED" --players "$BUDGET_PER_SKILL" \
+                $FULL_EVAL_CONFS
+        fi
 
-        # Save and optionally publish the full-arena result.
         if [ -f "${local_run_out}/population.lua" ]; then
-            local_new=$(quick_eval_fitness "${local_run_out}/population.lua" "stage3_full")
-            local_prev=$(get_best "stage3_full" 2>/dev/null || echo "-1")
-            if float_gt "$local_new" "$local_prev"; then
-                safe_update_best "stage3_full" "$local_run_out"
-                set_best "stage3_full" "$local_new" 2>/dev/null || \
-                    echo "$local_new" > "${SKILLS_DIR}/full_arena/best_fitness.txt"
-                publish_best "stage3_full" 2>/dev/null || true
+            local_new=$(eval_population "${local_run_out}/population.lua" "full_arena" \
+                        "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
+            if [ -d "$local_best" ] && [ -f "${local_best}/population.lua" ]; then
+                local_cur=$(eval_population "${local_best}/population.lua" "full_arena" \
+                            "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
+                echo "[train_skills] $(stamp)  full_arena: compare  new=${local_new}  cur=${local_cur}"
+            else
+                local_cur="-1"
+                echo "[train_skills] $(stamp)  full_arena: first run  new=${local_new}"
+            fi
+            if float_gt "$local_new" "$local_cur"; then
+                safe_update_best "full_arena" "$local_run_out"
+                set_best "full_arena" "$local_new"
+                publish_best "full_arena" || true
+            else
+                set_best "full_arena" "$local_cur"
             fi
         fi
 
@@ -613,9 +720,11 @@ while true; do
 
         train_skill "$CURRENT_SKILL"
 
-        # Quick re-eval after training to refresh the gap.
-        eval_skill "$CURRENT_SKILL" && TRAIN_IMPROVED=true || true
+        # Refresh gap after training (improvement detection is in train_skill).
+        eval_skill "$CURRENT_SKILL" || true
 
+        # Bug 2 fix: TRAIN_IMPROVED is set only inside train_skill(), never by
+        # eval_skill() remeasuring the same population (which inflated scores).
         if $TRAIN_IMPROVED; then
             publish_best "$CURRENT_SKILL" || true
         fi

@@ -5,14 +5,14 @@
     "rounds_trained": "number of skill training rounds completed"
   },
   "schema_version": 1,
-  "updated_at": "2026-12-30T19:16:04Z",
-  "seed": 99992,
+  "updated_at": "2026-12-30T00:00:00Z",
+  "seed": 0,
   "mode": "skill",
-  "current_skill": "skill_unstuck",
+  "current_skill": "",
   "gap_threshold": 0.30,
   "skills": {
-    "skill_movement":      { "gap": 0.8687, "best_fitness": 39.400000, "rounds_trained": 1 },
-    "skill_unstuck":       { "gap": 0.6008, "best_fitness": 998.000000, "rounds_trained": 1 },
+    "skill_movement":      { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 },
+    "skill_unstuck":       { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 },
     "skill_pill_search":   { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 },
     "skill_ghost_evasion": { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 },
     "skill_ghost_hunt":    { "gap": 1.0, "best_fitness": -1, "rounds_trained": 0 }

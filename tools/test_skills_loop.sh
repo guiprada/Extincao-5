@@ -159,12 +159,24 @@ echo ""
 echo "── smoke test: 2 rounds, 5 players ──"
 SMOKE_SEED=99991
 SMOKE_LOG="$TMP/smoke.log"
+SMOKE_SKILLS_DIR="$TMP/smoke_skills"
+SMOKE_STATE_FILE="$TMP/smoke_state.json"
+mkdir -p "$SMOKE_SKILLS_DIR"
 
-# Preserve git-tracked files before the smoke test modifies them.
-RANKING_BACKUP="$TMP/ranking.json.backup"
-cp web/extinction/champions/ranking.json "$RANKING_BACKUP"
+# Snapshot git-tracked files before the smoke test to detect unintended writes.
+SMOKE_RANKING_SNAP="$TMP/ranking_snap.json"
+SMOKE_STATUS_SNAP="$TMP/status_snap.json"
+cp web/extinction/champions/ranking.json "$SMOKE_RANKING_SNAP"
+cp web/extinction/skill_status.json "$SMOKE_STATUS_SNAP"
 
-if MAX_ROUNDS=2 BUDGET_PER_SKILL=5 \
+# Bug 3 fix: use SKILLS_DIR and STATE_FILE overrides so the smoke test never
+# touches training/skills/ or web/extinction/skill_status.json.
+# NO_PUBLISH=1 prevents touching ranking.json or champion dirs (and skips
+# deploy which would fail without the portal directory).
+if SKILLS_DIR="$SMOKE_SKILLS_DIR" \
+   STATE_FILE="$SMOKE_STATE_FILE" \
+   NO_PUBLISH=1 \
+   MAX_ROUNDS=2 BUDGET_PER_SKILL=5 \
    timeout 480 bash tools/train_skills.sh "$SMOKE_SEED" > "$SMOKE_LOG" 2>&1; then
     ok "smoke: train_skills.sh 2 rounds exited 0"
 else
@@ -187,33 +199,35 @@ else
     fail "smoke: skill selection line not found in log"
 fi
 
-STATE_F="web/extinction/skill_status.json"
-if [ -f "$STATE_F" ]; then
-    ok "smoke: skill_status.json written"
+if [ -f "$SMOKE_STATE_FILE" ]; then
+    ok "smoke: skill_status.json written to temp path"
 else
     fail "smoke: skill_status.json not written"
 fi
 
-# Clean up smoke test artefacts (restore git-tracked files, remove training dirs).
-cp "$RANKING_BACKUP" web/extinction/champions/ranking.json
+# Verify git-tracked files were NOT modified by the smoke test.
+if diff -q "$SMOKE_RANKING_SNAP" web/extinction/champions/ranking.json >/dev/null \
+&& diff -q "$SMOKE_STATUS_SNAP"  web/extinction/skill_status.json       >/dev/null; then
+    ok "smoke: ranking.json and skill_status.json untouched by smoke run"
+else
+    fail "smoke: ranking.json or skill_status.json was modified by smoke run"
+fi
+
+# Verify best/ directory was not created inside training/skills/ (should be in temp).
+if [ ! -d "training/skills/skill_movement/best" ] 2>/dev/null; then
+    ok "smoke: training/skills/ not polluted"
+else
+    fail "smoke: training/skills/skill_movement/best was created (should be in temp)"
+fi
+
+# Clean up smoke test runs/ artefacts (runs/ is not redirectable without Lua changes).
 rm -rf \
     "training/skills_seed.txt" \
-    "training/skills/skill_movement" \
-    "training/skills/skill_unstuck" \
-    "training/skills/skill_pill_search" \
-    "training/skills/skill_ghost_evasion" \
-    "training/skills/skill_ghost_hunt" \
-    "training/skills/full_arena" \
     "runs/neat_b1_stage1_movement/${SMOKE_SEED}" \
     "runs/neat_b1_skill_unstuck/${SMOKE_SEED}" \
     "runs/neat_b1_skill_pill_search/${SMOKE_SEED}" \
     "runs/neat_b1_stage2_evasion/${SMOKE_SEED}" \
     "runs/neat_b1_skill_ghost_hunt/${SMOKE_SEED}" \
-    "web/extinction/champions/b1_skill_movement" \
-    "web/extinction/champions/b1_skill_unstuck" \
-    "web/extinction/champions/b1_skill_pill_search" \
-    "web/extinction/champions/b1_skill_ghost_evasion" \
-    "web/extinction/champions/b1_skill_ghost_hunt" \
     2>/dev/null || true
 
 # ─── Summary ──────────────────────────────────────────────────────────────

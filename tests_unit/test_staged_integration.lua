@@ -187,6 +187,18 @@ t:ok(headless(
     "stage3 fresh start exits cleanly")
 
 -- ============================================================
+-- Capture counting: real-game collision path
+-- Runs the actual Ghost.lua:collided and Pill.lua:collided code paths.
+-- Fails when the corresponding fix is reverted.
+-- ============================================================
+
+t:ok(run(LUA .. " tools/check_ghost_capture.lua"),
+    "check_ghost_capture: player._ghosts_caught increments on frightened-ghost eat [real game]")
+
+t:ok(run(LUA .. " tools/check_pill_capture.lua"),
+    "check_pill_capture: player._pills_caught increments on pill collect + stage3 bonus [real game]")
+
+-- ============================================================
 -- Clean up
 -- ============================================================
 os.execute(string.format("rm -rf %s %s %s", S1_DIR, S2_DIR, S3_DIR))

@@ -8,9 +8,10 @@ Called by tools/train_skills.sh after each successful publish round.
 Usage:
     python3 tools/update_ranking.py <ranking.json> <id> <display_name> \
         <fitness_strategy> <genome_path> <eval_fitness> <n_lives> \
-        [cells_per_life] [avg_lifetime_s] [pills_per_life] [ghosts_per_life]
+        [cells_per_life] [avg_lifetime_s] [pills_per_life] [ghosts_per_life] \
+        [max_stuck_s]
 
-Optional positional args 8-11 are floats; pass "null" to leave unchanged.
+Optional positional args 8-12 are floats; pass "null" to leave unchanged.
 Exits 0 on success, 1 on error.
 Prints the resulting entry id on stdout.
 """
@@ -21,8 +22,8 @@ import os
 from datetime import datetime, timezone
 
 def _opt_float(s):
-    """Parse optional float arg; returns None for 'null' or missing."""
-    if s is None or s == "null":
+    """Parse optional float arg; returns None for 'null', empty string or missing."""
+    if s is None or s in ("null", ""):
         return None
     return float(s)
 
@@ -30,7 +31,8 @@ def main():
     if len(sys.argv) < 8:
         print(f"usage: {sys.argv[0]} ranking.json id display_name "
               "fitness_strategy genome_path eval_fitness n_lives "
-              "[cells_per_life] [avg_lifetime_s] [pills_per_life] [ghosts_per_life]",
+              "[cells_per_life] [avg_lifetime_s] [pills_per_life] [ghosts_per_life]"
+              "[max_stuck_s]",
               file=sys.stderr)
         sys.exit(1)
 
@@ -45,6 +47,7 @@ def main():
     avg_lifetime_s   = _opt_float(sys.argv[9]  if len(sys.argv) > 9  else None)
     pills_per_life   = _opt_float(sys.argv[10] if len(sys.argv) > 10 else None)
     ghosts_per_life  = _opt_float(sys.argv[11] if len(sys.argv) > 11 else None)
+    max_stuck_s      = _opt_float(sys.argv[12] if len(sys.argv) > 12 else None)
 
     with open(ranking_path) as f:
         ranking = json.load(f)
@@ -81,7 +84,9 @@ def main():
     if avg_lifetime_s   is not None: stats["avg_lifetime_s"]   = avg_lifetime_s
     if pills_per_life   is not None: stats["pills_per_life"]   = pills_per_life
     if ghosts_per_life  is not None: stats["ghosts_per_life"]  = ghosts_per_life
-    # Keep max_stuck_s if local already filled it; default null otherwise.
+    # Fix 3: max_stuck_s is now measured by eval_top --seed; set it when provided,
+    # otherwise preserve any value that was previously measured.
+    if max_stuck_s      is not None: stats["max_stuck_s"]      = max_stuck_s
     stats.setdefault("cells_per_life",  None)
     stats.setdefault("avg_lifetime_s",  None)
     stats.setdefault("pills_per_life",  None)

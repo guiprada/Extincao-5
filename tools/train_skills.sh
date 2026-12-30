@@ -49,9 +49,14 @@
 #
 # Env overrides (for test isolation)
 # ───────────────────────────────────
-#   SKILLS_DIR=/tmp/x  — override default training/skills/
-#   STATE_FILE=/tmp/y  — override default web/extinction/skill_status.json
-#   NO_PUBLISH=1       — skip publish_best entirely (for smoke tests)
+#   SKILLS_DIR=/tmp/x       — override default training/skills/
+#   STATE_FILE=/tmp/y       — override default web/extinction/skill_status.json
+#   SEED_FILE=/tmp/z        — override default training/skills_seed.txt
+#   NO_PUBLISH=1            — skip publish_best entirely (for smoke tests)
+#   SEED_GENOME_PATH=<path> — bootstrap each skill's best/ from this genome.json
+#   COMPARE_SEEDS="1 2 …"  — fixed seed list (default: 10 pi-digit seeds)
+#   COMPARE_SEEDS_LIVES=N   — lives per seed per population (default 30)
+#   COMPARE_MARGIN=0.01     — fractional improvement required to update (default 0)
 #
 # Service: see tools/extincao5-skills.service
 
@@ -85,11 +90,24 @@ EVAL_TOP_N=10
 EVAL_LIVES=500
 EVAL_QUICK_N=5      # used by eval_skill() for gap estimation
 EVAL_QUICK_LIVES=50
-EVAL_COMPARE_N=5    # used by train_skill() for new vs current comparison
-EVAL_COMPARE_LIVES=100
 GAP_THRESHOLD="0.30"
 MAX_ROUNDS=${MAX_ROUNDS:-0}  # 0 = run forever; > 0 = limit for tests
 NO_PUBLISH="${NO_PUBLISH:-}" # set to any non-empty value to skip publish
+
+# Fix 2: fixed-seed comparison.  Both old and new populations are evaluated
+# under each seed so ghost/pill starting positions are identical, making the
+# score difference purely a function of genome quality.  COMPARE_MARGIN is the
+# minimum fractional improvement required to update best/ (0 = any strict gain).
+COMPARE_SEEDS="${COMPARE_SEEDS:-31415 92653 58979 32384 62643 38327 95028 84197 16939 93751}"
+COMPARE_SEEDS_LIVES="${COMPARE_SEEDS_LIVES:-30}"
+COMPARE_MARGIN="${COMPARE_MARGIN:-0.0}"
+COMPARE_LAST_NEW_MEAN="0"  # written by compare_populations, read by callers
+
+# Fix 1: Optional genome.json to bootstrap each skill's best/ directory from.
+# When set and best/ doesn't exist, genome_to_pop.lua converts it to a minimal
+# population.lua so training starts from a known-good genome (s22) instead of
+# a random network.
+SEED_GENOME_PATH="${SEED_GENOME_PATH:-}"
 
 # Reference specialist targets for gap calculations (skill-specific arenas).
 SPEC_MOVEMENT_CELLS="30"      # cells/life target for no-ghost arena
@@ -116,7 +134,7 @@ float_lt() { awk "BEGIN { exit !($1 < $2) }"; }
 float_gt() { awk "BEGIN { exit !($1 > $2) }"; }
 
 # ─── Seed ─────────────────────────────────────────────────────────────────
-SEED_FILE="training/skills_seed.txt"
+SEED_FILE="${SEED_FILE:-training/skills_seed.txt}"
 if [[ $# -ge 1 && "$1" =~ ^[0-9]+$ ]]; then
     SEED="$1"; echo "$SEED" > "$SEED_FILE"
 elif [ -f "$SEED_FILE" ]; then
@@ -257,7 +275,7 @@ recover_best_dirs() {
     done
 }
 
-# Clean up stale temp dirs from previous crashed runs (publish_*, eval_*, qe_*).
+# Clean up stale temp dirs from previous crashed runs (publish_*, eval_*, qe_*, cmp_*).
 # Each ~1 MB; without cleanup they accumulate and waste disk.
 cleanup_stale_dirs() {
     local SK dir
@@ -266,12 +284,35 @@ cleanup_stale_dirs() {
         for dir in \
             "${SKILLS_DIR}/${SK}/publish_"* \
             "${SKILLS_DIR}/${SK}/eval_"* \
-            "${SKILLS_DIR}/${SK}/qe_"*; do
+            "${SKILLS_DIR}/${SK}/qe_"* \
+            "${SKILLS_DIR}/${SK}/cmp_a_"* \
+            "${SKILLS_DIR}/${SK}/cmp_b_"* \
+            "${SKILLS_DIR}/${SK}/bootstrap_"*; do
             [ -d "$dir" ] || continue
             echo "[train_skills] cleaning stale temp dir: ${dir}"
             rm -rf "$dir"
         done
     done
+}
+
+# Fix 1: Bootstrap a skill's best/ from a seed genome.json.
+# Creates a minimal population.lua so training continues from a known-good
+# genome rather than starting from scratch.  train_skill() will measure the
+# actual eval_fitness on the first round and accept it.
+bootstrap_skill_from_genome() {
+    local skill="$1" genome_path="$2"
+    local best_dir="${SKILLS_DIR}/${skill}/best"
+    [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] && return 0
+
+    local tmp_dir="${SKILLS_DIR}/${skill}/bootstrap_$$"
+    echo "[train_skills] $(stamp)  ${skill}: bootstrapping from ${genome_path}"
+    if luajit tools/genome_to_pop.lua "$genome_path" "$tmp_dir" "0"; then
+        mv "$tmp_dir" "$best_dir"
+        echo "[train_skills] $(stamp)  ${skill}: bootstrap done"
+    else
+        echo "[train_skills] WARNING: genome_to_pop.lua failed for ${skill}" >&2
+        rm -rf "$tmp_dir" || true
+    fi
 }
 
 # ─── State writer ─────────────────────────────────────────────────────────
@@ -341,6 +382,45 @@ eval_population() {
 # Quick eval (gap estimation — not comparison).
 quick_eval_fitness() {
     eval_population "$1" "$2" "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES"
+}
+
+# Fix 2: Deterministic paired comparison using a fixed seed list.
+# Runs eval_top once per seed for BOTH populations so ghost/pill starting
+# positions are identical for old and new.  Sets COMPARE_LAST_NEW_MEAN to
+# new's mean score.  Returns 0 if new beats old by more than COMPARE_MARGIN.
+compare_populations() {
+    local pop_a="$1" pop_b="$2" skill="$3"
+    local confs seed_val fa_line fb_line fa fb
+    confs=$(skill_conf "$skill")
+    local seeds_arr=($COMPARE_SEEDS)
+    local n=${#seeds_arr[@]}
+    local sum_a=0 sum_b=0
+
+    for seed_val in "${seeds_arr[@]}"; do
+        local ta tb
+        ta=$(mktemp -d "${SKILLS_DIR}/${skill}/cmp_a_XXXXXX")
+        tb=$(mktemp -d "${SKILLS_DIR}/${skill}/cmp_b_XXXXXX")
+        fa_line=$(luajit tools/eval_top.lua "$pop_a" 1 "$COMPARE_SEEDS_LIVES" "$ta" \
+                     --seed "$seed_val" $confs 2>&1 \
+                     | grep '^\[eval_top\] best' | head -1)
+        fb_line=$(luajit tools/eval_top.lua "$pop_b" 1 "$COMPARE_SEEDS_LIVES" "$tb" \
+                     --seed "$seed_val" $confs 2>&1 \
+                     | grep '^\[eval_top\] best' | head -1)
+        rm -rf "$ta" "$tb"
+        fa=$(parse_metric "$fa_line" "eval_fitness")
+        fb=$(parse_metric "$fb_line" "eval_fitness")
+        sum_a=$(awk "BEGIN { printf \"%.4f\", $sum_a + ${fa:-0} }")
+        sum_b=$(awk "BEGIN { printf \"%.4f\", $sum_b + ${fb:-0} }")
+    done
+
+    local mean_a mean_b required
+    mean_a=$(awk "BEGIN { printf \"%.4f\", $sum_a / $n }")
+    mean_b=$(awk "BEGIN { printf \"%.4f\", $sum_b / $n }")
+    required=$(awk "BEGIN { printf \"%.4f\", $mean_a * (1 + ${COMPARE_MARGIN}) }")
+    COMPARE_LAST_NEW_MEAN="$mean_b"
+
+    echo "[train_skills] $(stamp)  compare: mean_new=${mean_b}  mean_cur=${mean_a}  required=${required}"
+    awk "BEGIN { exit !($mean_b > $mean_a * (1 + ${COMPARE_MARGIN})) }"
 }
 
 # ─── Lightweight eval: refresh gap for one skill ──────────────────────────
@@ -449,33 +529,28 @@ train_skill() {
         return
     fi
 
-    # Bug 2 fix: measure new run AND current best with the same eval (paired
-    # comparison), so a lucky historical measurement cannot block a genuinely
-    # better new one.
-    local new_fitness cur_fitness
-    new_fitness=$(eval_population "${run_out_dir}/population.lua" "$skill" \
-                  "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
-
-    if [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ]; then
-        cur_fitness=$(eval_population "${best_dir}/population.lua" "$skill" \
-                      "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
-        echo "[train_skills] $(stamp)  ${skill}: compare  new=${new_fitness}  cur=${cur_fitness}"
-    else
-        cur_fitness="-1"
-        echo "[train_skills] $(stamp)  ${skill}: first run  new=${new_fitness}"
-    fi
-
-    if float_gt "${new_fitness}" "${cur_fitness}"; then
-        # Bug 6 fix (prev round): atomic swap so crash never corrupts best/.
+    # Fix 2: use compare_populations() (fixed-seed paired comparison) so both
+    # old and new genomes run under identical game conditions.  Only update best/
+    # when new exceeds old by more than COMPARE_MARGIN.
+    if [ ! -d "$best_dir" ] || [ ! -f "${best_dir}/population.lua" ]; then
+        # First round for this skill — always accept the result.
+        local new_est
+        new_est=$(eval_population "${run_out_dir}/population.lua" "$skill" \
+                  1 "$COMPARE_SEEDS_LIVES")
+        echo "[train_skills] $(stamp)  ${skill}: first run  new=${new_est}"
         safe_update_best "$skill" "$run_out_dir"
-        set_best "$skill" "$new_fitness"
-        echo "[train_skills] $(stamp)  ${skill}: best updated  ${new_fitness} > ${cur_fitness}"
+        set_best "$skill" "$new_est"
+        TRAIN_IMPROVED=true
+    elif compare_populations \
+             "${best_dir}/population.lua" \
+             "${run_out_dir}/population.lua" \
+             "$skill"; then
+        safe_update_best "$skill" "$run_out_dir"
+        set_best "$skill" "$COMPARE_LAST_NEW_MEAN"
+        echo "[train_skills] $(stamp)  ${skill}: best updated  ${COMPARE_LAST_NEW_MEAN}"
         TRAIN_IMPROVED=true
     else
-        # Update stored best to the current fair measurement so it cannot drift
-        # up purely from lucky remeasurements.
-        set_best "$skill" "$cur_fitness"
-        echo "[train_skills] $(stamp)  ${skill}: run did not improve  (${new_fitness} <= ${cur_fitness})"
+        echo "[train_skills] $(stamp)  ${skill}: run did not improve  (margin=${COMPARE_MARGIN})"
     fi
 
     local rounds
@@ -523,7 +598,7 @@ publish_best() {
     mkdir -p "$pub_dir"
 
     echo "[train_skills] $(stamp)  publish ${skill}: full-game eval (${EVAL_TOP_N}x${EVAL_LIVES} lives)"
-    local log best_line fitness cells lifetime pills ghosts
+    local log best_line fitness cells lifetime pills ghosts max_stuck
     log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
               "$EVAL_TOP_N" "$EVAL_LIVES" "$pub_dir" $FULL_EVAL_CONFS 2>&1) || true
     echo "$log" | tail -4
@@ -534,6 +609,7 @@ publish_best() {
     lifetime=$(parse_metric "$best_line" "avg_lifetime_s")
     pills=$(parse_metric "$best_line" "pills_per_life")
     ghosts=$(parse_metric "$best_line" "ghosts_per_life")
+    max_stuck=$(parse_metric "$best_line" "max_stuck_s")
 
     local genome_src="${pub_dir}/genome.json"
     if [ ! -f "$genome_src" ]; then
@@ -570,9 +646,10 @@ publish_best() {
 
     python3 tools/update_ranking.py \
         "$RANKING" "$entry_id" "$display_name" "$skill" \
-        "$genome_path" "$fitness" "$n_lives" \
-        "$cells" "$lifetime" "$pills" "$ghosts" \
-        && echo "[train_skills] ranking.json updated: ${entry_id}  eval_fitness=${fitness}" \
+        "$genome_path" "${fitness:-0}" "$n_lives" \
+        "${cells:-null}" "${lifetime:-null}" "${pills:-null}" "${ghosts:-null}" \
+        "${max_stuck:-null}" \
+        && echo "[train_skills] ranking.json updated: ${entry_id}  eval_fitness=${fitness}  max_stuck_s=${max_stuck}" \
         || {
             echo "[train_skills] WARNING: ranking.json update failed — rolling back" >&2
             cp "$ranking_bak" "$RANKING"
@@ -638,6 +715,21 @@ ROUNDS_DONE=0
 
 recover_best_dirs
 cleanup_stale_dirs
+
+# Fix 1: Bootstrap best/ directories from SEED_GENOME_PATH if provided and
+# the skill has no existing best/ yet.  Used to start from the s22 champion
+# instead of a random network, reducing convergence time significantly.
+if [ -n "$SEED_GENOME_PATH" ]; then
+    if [ -f "$SEED_GENOME_PATH" ]; then
+        for SK in skill_movement skill_unstuck skill_pill_search \
+                  skill_ghost_evasion skill_ghost_hunt; do
+            bootstrap_skill_from_genome "$SK" "$SEED_GENOME_PATH"
+        done
+    else
+        echo "[train_skills] WARNING: SEED_GENOME_PATH='${SEED_GENOME_PATH}' not found" >&2
+    fi
+fi
+
 echo "[train_skills] $(stamp)  starting skill loop  seed=${SEED}"
 
 while true; do
@@ -683,22 +775,24 @@ while true; do
         fi
 
         if [ -f "${local_run_out}/population.lua" ]; then
-            local_new=$(eval_population "${local_run_out}/population.lua" "full_arena" \
-                        "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
-            if [ -d "$local_best" ] && [ -f "${local_best}/population.lua" ]; then
-                local_cur=$(eval_population "${local_best}/population.lua" "full_arena" \
-                            "$EVAL_COMPARE_N" "$EVAL_COMPARE_LIVES")
-                echo "[train_skills] $(stamp)  full_arena: compare  new=${local_new}  cur=${local_cur}"
-            else
-                local_cur="-1"
-                echo "[train_skills] $(stamp)  full_arena: first run  new=${local_new}"
-            fi
-            if float_gt "$local_new" "$local_cur"; then
+            if [ ! -d "$local_best" ] || [ ! -f "${local_best}/population.lua" ]; then
+                local local_est
+                local_est=$(eval_population "${local_run_out}/population.lua" "full_arena" \
+                            1 "$COMPARE_SEEDS_LIVES")
+                echo "[train_skills] $(stamp)  full_arena: first run  new=${local_est}"
                 safe_update_best "full_arena" "$local_run_out"
-                set_best "full_arena" "$local_new"
+                set_best "full_arena" "$local_est"
+                publish_best "full_arena" || true
+            elif compare_populations \
+                     "${local_best}/population.lua" \
+                     "${local_run_out}/population.lua" \
+                     "full_arena"; then
+                safe_update_best "full_arena" "$local_run_out"
+                set_best "full_arena" "$COMPARE_LAST_NEW_MEAN"
+                echo "[train_skills] $(stamp)  full_arena: best updated  ${COMPARE_LAST_NEW_MEAN}"
                 publish_best "full_arena" || true
             else
-                set_best "full_arena" "$local_cur"
+                echo "[train_skills] $(stamp)  full_arena: run did not improve  (margin=${COMPARE_MARGIN})"
             fi
         fi
 

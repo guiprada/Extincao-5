@@ -83,6 +83,11 @@ _BATCH_CONF = {}
 -- When true, prints ghost grid positions after the first player death and exits.
 -- Used by the integration test to verify ghost-reset behaviour without mocks.
 local _verify_ghost_reset = false
+-- When set, math.randomseed() is called with this value before the game loads,
+-- making ghost/pill initial positions deterministic.  Used by train_skills.sh to
+-- compare two populations under exactly the same game conditions (same seed →
+-- same starting positions → fair head-to-head score comparison).
+local _eval_seed = nil
 
 local i = 5
 while arg[i] do
@@ -101,6 +106,9 @@ while arg[i] do
 	elseif arg[i] == "--conf" and arg[i+1] then
 		local key, raw = arg[i+1]:match("^([^=]+)=(.*)$")
 		if key then _BATCH_CONF[key] = _conf_value(raw) end
+		i = i + 2
+	elseif arg[i] == "--seed" and arg[i+1] then
+		_eval_seed = tonumber(arg[i+1])
 		i = i + 2
 	elseif arg[i] == "--verify-ghost-reset" then
 		_verify_ghost_reset = true
@@ -156,6 +164,14 @@ print(string.format("[eval_top] evaluating top %d genomes for %d lives each",
 -- ============================================================
 local ok, err = xpcall(function()
 
+	-- Fix 2: Set _BATCH_SEED so extinction.lua uses it for qpd.random.seed()
+	-- (see gamestates/extinction.lua line ~227: gs.game_conf.seed = _BATCH_SEED or ...).
+	-- This makes ghost/pill initial positions and all in-game random calls
+	-- deterministic for this invocation.  When compare_populations() calls eval_top
+	-- with the same --seed for both old and new populations, the game randomness
+	-- cancels out and the score difference is purely from the genome.
+	if _eval_seed then _BATCH_SEED = _eval_seed end
+
 	local extinction = require "gamestates.extinction"
 	extinction.load()
 
@@ -190,6 +206,17 @@ local ok, err = xpcall(function()
 		local ghosts_sum   = 0.0
 		local genome_done  = false
 
+		-- Fix 3: tracking for max_stuck_s — longest gap (in ticks) between
+		-- consecutive new-cell visits across all lives of this genome.
+		-- max_stuck_ticks is the global max; life_prev_cells / life_last_tick
+		-- reset at the start of each life (inside pop.replace after a:reset).
+		-- ticks must be declared here (before pop.replace) so the closure can
+		-- capture it as an upvalue; it is reset to 0 just before the eval loop.
+		local max_stuck_ticks  = 0
+		local life_prev_cells  = 0
+		local life_last_tick   = 0   -- absolute tick of last new-cell event
+		local ticks            = 0   -- upvalue for pop.replace closure
+
 		-- Override replace on the instance: re-inject same genome, no NEAT crossover.
 		-- Called by Population:update() whenever the actor's _is_active becomes false.
 		-- The injected genome has no species, so the normal add_to_history() would
@@ -206,6 +233,11 @@ local ok, err = xpcall(function()
 			lifetime_sum = lifetime_sum + (a:get_lifetime()      or 0.0)
 			pills_sum    = pills_sum    + (a._pills_caught        or 0)
 			ghosts_sum   = ghosts_sum   + (a._ghosts_caught       or 0)
+			-- Fix 3: measure stuck gap at end of life (last new cell → death).
+			do
+				local gap = ticks - life_last_tick
+				if gap > max_stuck_ticks then max_stuck_ticks = gap end
+			end
 			genome_done = life_count >= eval_lives
 			if self_pop._player_caught_callback then
 				self_pop:_player_caught_callback()
@@ -224,6 +256,9 @@ local ok, err = xpcall(function()
 			a._fitness          = 0
 			a._life_count_done  = 0
 			a._life_fitness_sum = 0.0
+			-- Fix 3: reset per-life tracking for the new life that starts now.
+			life_prev_cells = 0
+			life_last_tick  = ticks
 		end
 
 		-- Inject genome for first life.
@@ -231,13 +266,29 @@ local ok, err = xpcall(function()
 		actor._fitness          = 0
 		actor._life_count_done  = 0
 		actor._life_fitness_sum = 0.0
+		-- Fix 3: initialise stuck-time tracking for the first life.
+		life_prev_cells = 0
+		life_last_tick  = 0
 
 		-- Safety: 50000 ticks per life maximum (much more than any real game needs).
 		local max_ticks = eval_lives * 50000
-		local ticks = 0
+		ticks = 0  -- reset the upvalue declared above (not a new local)
 		while not genome_done and ticks < max_ticks do
 			extinction.update(dt)
 			ticks = ticks + 1
+			-- Fix 3: track time between consecutive new-cell visits.
+			local cv = actor:get_visited_count()
+			if cv > life_prev_cells then
+				local gap = ticks - life_last_tick
+				if gap > max_stuck_ticks then max_stuck_ticks = gap end
+				life_prev_cells = cv
+				life_last_tick  = ticks
+			end
+		end
+		-- Fix 3: final gap from last new cell to end of last life.
+		do
+			local gap = ticks - life_last_tick
+			if gap > max_stuck_ticks then max_stuck_ticks = gap end
 		end
 
 		local n = life_count > 0 and life_count or 1
@@ -248,6 +299,7 @@ local ok, err = xpcall(function()
 			avg_lifetime_s   = lifetime_sum / n,
 			pills_per_life   = pills_sum    / n,
 			ghosts_per_life  = ghosts_sum   / n,
+			max_stuck_s      = max_stuck_ticks * dt,   -- Fix 3
 			training_fitness = candidate.fitness or 0,
 			genome           = candidate.genome,
 		}
@@ -269,10 +321,12 @@ local ok, err = xpcall(function()
 		"[eval_top] best  eval_fitness=%.6f"..
 		"  cells_per_life=%.2f  avg_lifetime_s=%.3f"..
 		"  pills_per_life=%.3f  ghosts_per_life=%.3f"..
+		"  max_stuck_s=%.3f"..
 		"  training_fitness=%.6f",
 		best.eval_fitness,
 		best.cells_per_life, best.avg_lifetime_s,
 		best.pills_per_life, best.ghosts_per_life,
+		best.max_stuck_s or 0,
 		best.training_fitness))
 
 	-- Build ANN for the best genome (needed for vectors).

@@ -169,13 +169,16 @@ SMOKE_STATUS_SNAP="$TMP/status_snap.json"
 cp web/extinction/champions/ranking.json "$SMOKE_RANKING_SNAP"
 cp web/extinction/skill_status.json "$SMOKE_STATUS_SNAP"
 
-# Bug 3 fix: use SKILLS_DIR and STATE_FILE overrides so the smoke test never
-# touches training/skills/ or web/extinction/skill_status.json.
-# NO_PUBLISH=1 prevents touching ranking.json or champion dirs (and skips
-# deploy which would fail without the portal directory).
+# Use all available env overrides so the smoke test is fully isolated:
+#   SKILLS_DIR / STATE_FILE / SEED_FILE → temp paths (no production dirs touched)
+#   NO_PUBLISH=1 → skips ranking.json, champion dirs, deploy
+#   COMPARE_SEEDS / COMPARE_SEEDS_LIVES → 2 seeds × 3 lives for fast comparison
 if SKILLS_DIR="$SMOKE_SKILLS_DIR" \
    STATE_FILE="$SMOKE_STATE_FILE" \
+   SEED_FILE="$TMP/smoke_seed.txt" \
    NO_PUBLISH=1 \
+   COMPARE_SEEDS="11111 22222" \
+   COMPARE_SEEDS_LIVES=3 \
    MAX_ROUNDS=2 BUDGET_PER_SKILL=5 \
    timeout 480 bash tools/train_skills.sh "$SMOKE_SEED" > "$SMOKE_LOG" 2>&1; then
     ok "smoke: train_skills.sh 2 rounds exited 0"
@@ -221,8 +224,9 @@ else
 fi
 
 # Clean up smoke test runs/ artefacts (runs/ is not redirectable without Lua changes).
+# Note: training/skills_seed.txt is NOT deleted here — SEED_FILE override redirects
+# the seed file to $TMP/smoke_seed.txt, so the production seed file is never created.
 rm -rf \
-    "training/skills_seed.txt" \
     "runs/neat_b1_stage1_movement/${SMOKE_SEED}" \
     "runs/neat_b1_skill_unstuck/${SMOKE_SEED}" \
     "runs/neat_b1_skill_pill_search/${SMOKE_SEED}" \

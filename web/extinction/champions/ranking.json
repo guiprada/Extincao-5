@@ -18,27 +18,23 @@
     "_update_procedure": "Extincao-5-local runs eval_top.lua after each training stage, writes the champion genome to champions/<id>/genome.json, and updates (or adds) the entry here with fresh stats. The ranking is rebuilt in full after every new best."
   },
   "schema_version": 1,
-  "updated_at": "2026-12-30T00:00:00Z",
+  "updated_at": "2026-12-30T10:07:24Z",
   "entries": [
     {
-      "id": "b1_lifetime",
-      "display_name": "b1 lifetime",
-      "type": "neat",
-      "ann_mode": "b1",
-      "fitness_strategy": "lifetime",
-      "strategy": null,
-      "genome_path": "fixtures/b1_lifetime/genome.json",
-      "stats": null
-    },
-    {
-      "id": "nb4_flat_seed42",
-      "display_name": "nb4_flat seed42 (legacy)",
-      "type": "neat",
-      "ann_mode": "nb4_flat",
-      "fitness_strategy": "lifetime",
-      "strategy": null,
-      "genome_path": "fixtures/nb4_flat_seed42/genome.json",
-      "stats": null
+      "id": "baseline_pill",
+      "display_name": "baseline pill (heuristic)",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_pill",
+      "genome_path": null,
+      "stats": {
+        "cells_per_life": 31.67,
+        "avg_lifetime_s": 2.601,
+        "max_stuck_s": 0.21,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
     },
     {
       "id": "baseline_pill_ghost",
@@ -48,17 +44,13 @@
       "fitness_strategy": "specialist",
       "strategy": "baseline_pill_ghost",
       "genome_path": null,
-      "stats": null
-    },
-    {
-      "id": "baseline_pill",
-      "display_name": "baseline pill (heuristic)",
-      "type": "specialist",
-      "ann_mode": null,
-      "fitness_strategy": "specialist",
-      "strategy": "baseline_pill",
-      "genome_path": null,
-      "stats": null
+      "stats": {
+        "cells_per_life": 34.92,
+        "avg_lifetime_s": 2.504,
+        "max_stuck_s": 0.22,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
     },
     {
       "id": "baseline",
@@ -68,7 +60,29 @@
       "fitness_strategy": "specialist",
       "strategy": "baseline",
       "genome_path": null,
-      "stats": null
+      "stats": {
+        "cells_per_life": 22.27,
+        "avg_lifetime_s": 1.229,
+        "max_stuck_s": 0.19,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage3_full_s22",
+      "display_name": "b1 stage3_full (s22)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage3_full",
+      "strategy": null,
+      "genome_path": "champions/b1_stage3_full_s22/genome.json",
+      "stats": {
+        "cells_per_life": 5.9,
+        "avg_lifetime_s": 1.21,
+        "max_stuck_s": 17.48,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
     },
     {
       "id": "baseline_valid_random",
@@ -78,7 +92,93 @@
       "fitness_strategy": "specialist",
       "strategy": "baseline_valid_random",
       "genome_path": null,
-      "stats": null
+      "stats": {
+        "cells_per_life": 17.82,
+        "avg_lifetime_s": 0.974,
+        "max_stuck_s": 0.25,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage1_movement_s93",
+      "display_name": "b1 stage1_movement (s93)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage1_movement",
+      "strategy": null,
+      "genome_path": "champions/b1_stage1_movement_s93/genome.json",
+      "stats": {
+        "cells_per_life": 11.58,
+        "avg_lifetime_s": 0.969,
+        "max_stuck_s": 15.03,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage1_movement_s92",
+      "display_name": "b1 stage1_movement (s92)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage1_movement",
+      "strategy": null,
+      "genome_path": "champions/b1_stage1_movement_s92/genome.json",
+      "stats": {
+        "cells_per_life": 11.44,
+        "avg_lifetime_s": 0.907,
+        "max_stuck_s": 29.13,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage1_movement_s96",
+      "display_name": "b1 stage1_movement (s96)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage1_movement",
+      "strategy": null,
+      "genome_path": "champions/b1_stage1_movement_s96/genome.json",
+      "stats": {
+        "cells_per_life": 11.94,
+        "avg_lifetime_s": 0.891,
+        "max_stuck_s": 12.04,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage2_evasion_s95",
+      "display_name": "b1 stage2_evasion (s95)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage2_evasion",
+      "strategy": null,
+      "genome_path": "champions/b1_stage2_evasion_s95/genome.json",
+      "stats": {
+        "cells_per_life": 11.8,
+        "avg_lifetime_s": 0.848,
+        "max_stuck_s": 295.36,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage2_evasion_s94",
+      "display_name": "b1 stage2_evasion (s94)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage2_evasion",
+      "strategy": null,
+      "genome_path": "champions/b1_stage2_evasion_s94/genome.json",
+      "stats": {
+        "cells_per_life": 8.58,
+        "avg_lifetime_s": 0.826,
+        "max_stuck_s": 302.16,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
     },
     {
       "id": "baseline_random",
@@ -88,7 +188,77 @@
       "fitness_strategy": "specialist",
       "strategy": "baseline_random",
       "genome_path": null,
-      "stats": null
+      "stats": {
+        "cells_per_life": 15.77,
+        "avg_lifetime_s": 0.814,
+        "max_stuck_s": 0.45,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage2_evasion_s91",
+      "display_name": "b1 stage2_evasion (s91)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage2_evasion",
+      "strategy": null,
+      "genome_path": "champions/b1_stage2_evasion_s91/genome.json",
+      "stats": {
+        "cells_per_life": 10.68,
+        "avg_lifetime_s": 0.814,
+        "max_stuck_s": 61.11,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage3_full_s92",
+      "display_name": "b1 stage3_full (s92)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage3_full",
+      "strategy": null,
+      "genome_path": "champions/b1_stage3_full_s92/genome.json",
+      "stats": {
+        "cells_per_life": 5.61,
+        "avg_lifetime_s": 0.8,
+        "max_stuck_s": 301.83,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage3_full_s91",
+      "display_name": "b1 stage3_full (s91)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage3_full",
+      "strategy": null,
+      "genome_path": "champions/b1_stage3_full_s91/genome.json",
+      "stats": {
+        "cells_per_life": 10.6,
+        "avg_lifetime_s": 0.799,
+        "max_stuck_s": 40.02,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_lifetime",
+      "display_name": "b1 lifetime",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "lifetime",
+      "strategy": null,
+      "genome_path": "fixtures/b1_lifetime/genome.json",
+      "stats": {
+        "cells_per_life": 4.34,
+        "avg_lifetime_s": 0.789,
+        "max_stuck_s": 17.4,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
     },
     {
       "id": "baseline_collide_random",
@@ -98,17 +268,13 @@
       "fitness_strategy": "specialist",
       "strategy": "baseline_collide_random",
       "genome_path": null,
-      "stats": null
-    },
-    {
-      "id": "baseline_valid_full_random",
-      "display_name": "baseline valid full-random",
-      "type": "specialist",
-      "ann_mode": null,
-      "fitness_strategy": "specialist",
-      "strategy": "baseline_valid_full_random",
-      "genome_path": null,
-      "stats": null
+      "stats": {
+        "cells_per_life": 14.09,
+        "avg_lifetime_s": 0.697,
+        "max_stuck_s": 0.74,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
     },
     {
       "id": "baseline_full_random",
@@ -118,7 +284,45 @@
       "fitness_strategy": "specialist",
       "strategy": "baseline_full_random",
       "genome_path": null,
-      "stats": null
+      "stats": {
+        "cells_per_life": 6.61,
+        "avg_lifetime_s": 0.519,
+        "max_stuck_s": 0.6,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "baseline_valid_full_random",
+      "display_name": "baseline valid full-random",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_valid_full_random",
+      "genome_path": null,
+      "stats": {
+        "cells_per_life": 4.31,
+        "avg_lifetime_s": 0.462,
+        "max_stuck_s": 0.84,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "nb4_flat_seed42",
+      "display_name": "nb4_flat seed42 (legacy)",
+      "type": "neat",
+      "ann_mode": "nb4_flat",
+      "fitness_strategy": "lifetime",
+      "strategy": null,
+      "genome_path": "fixtures/nb4_flat_seed42/genome.json",
+      "stats": {
+        "cells_per_life": 2.61,
+        "avg_lifetime_s": 0.402,
+        "max_stuck_s": 26.32,
+        "eval_fitness": null,
+        "n_lives_sampled": 50000
+      }
     }
   ]
 }

@@ -1,0 +1,193 @@
+{
+  "hidden_layers_activation_function_name": "tanh",
+  "links": [
+    {
+      "enabled": true,
+      "id": 15,
+      "input_neuron_id": 10,
+      "output_neuron_id": 13,
+      "recurrent": false,
+      "weight": 0.33419171710261786
+    },
+    {
+      "enabled": true,
+      "id": 16,
+      "input_neuron_id": 4,
+      "output_neuron_id": 13,
+      "recurrent": false,
+      "weight": -0.35332589359551053
+    },
+    {
+      "enabled": true,
+      "id": 21,
+      "input_neuron_id": 12,
+      "output_neuron_id": 13,
+      "recurrent": false,
+      "weight": 0.67066086849612905
+    },
+    {
+      "enabled": true,
+      "id": 22,
+      "input_neuron_id": 2,
+      "output_neuron_id": 13,
+      "recurrent": false,
+      "weight": -0.67767638472909142
+    },
+    {
+      "enabled": true,
+      "id": 23,
+      "input_neuron_id": 1,
+      "output_neuron_id": 13,
+      "recurrent": false,
+      "weight": 0.40937324833312527
+    },
+    {
+      "enabled": true,
+      "id": 24,
+      "input_neuron_id": 5,
+      "output_neuron_id": 13,
+      "recurrent": false,
+      "weight": 0.66835823636732872
+    },
+    {
+      "enabled": true,
+      "id": 25,
+      "input_neuron_id": 6,
+      "output_neuron_id": 13,
+      "recurrent": false,
+      "weight": -0.068870477188889501
+    }
+  ],
+  "neurons": [
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.078720260179845028,
+      "id": 1,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.92203768928355556,
+      "id": 2,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.090909090909090912
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.11715444241146966,
+      "id": 3,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.18181818181818182
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.75218587394403458,
+      "id": 4,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.27272727272727271
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.56281712601987,
+      "id": 5,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.36363636363636365
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.39474351289722565,
+      "id": 6,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.45454545454545459
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.57266314426849085,
+      "id": 7,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.54545454545454553
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.41066821413566351,
+      "id": 8,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.63636363636363646
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.6683156510071302,
+      "id": 9,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.7272727272727274
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.43972421204229106,
+      "id": 10,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.81818181818181834
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.54662053676471167,
+      "id": 11,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 0.90909090909090928
+    },
+    {
+      "activation_function_name": "identity",
+      "activation_response": 0.40398627268030957,
+      "id": 12,
+      "loopback": false,
+      "neuron_type": "input",
+      "recurrent": false,
+      "x": 0,
+      "y": 1.0000000000000002
+    },
+    {
+      "activation_function_name": "binary_step",
+      "activation_response": 0.37454356734783034,
+      "id": 13,
+      "loopback": false,
+      "neuron_type": "output",
+      "recurrent": false,
+      "x": 1,
+      "y": 0
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 -- Guilherme Cunha Prada 2022
 local GridActor = require "entities.GridActor"
 local AutoPlayerAnnModes = require "entities.AutoPlayerAnnModes"
+local staged_fitness = require "entities.staged_fitness_modes"
 
 local AutoPlayer_NEAT = GridActor:new()
 AutoPlayer_NEAT.__index = AutoPlayer_NEAT
@@ -78,24 +79,14 @@ fitness_modes.ghost_captures_lifetime_hack_26 = function (self)
 end
 
 -- Staged curriculum training modes (used by train_staged.sh).
--- Stage 1 — no ghosts, no pills: reward visiting new cells + moving.
-fitness_modes.stage1_movement = function (self)
-	self._fitness = self:get_visited_count() * 10 + self:get_grid_cell_changes()
-end
-
--- Stage 2 — ghosts enabled, no pills: reward survival + exploration.
-fitness_modes.stage2_evasion = function (self)
-	self._fitness = self:get_lifetime() * 3 + self:get_visited_count() * 10
-end
-
--- Stage 3 — full game: reward survival + exploration + pill collection.
-fitness_modes.stage3_full = function (self)
-	self._fitness = self:get_lifetime() * 3 + self:get_visited_count() * 10
-		+ self._pills_caught * 50
-end
+-- Implementations live in entities/staged_fitness_modes.lua so the
+-- unit tests can require that file directly and test the real code.
+fitness_modes.stage1_movement = staged_fitness.stage1_movement
+fitness_modes.stage2_evasion  = staged_fitness.stage2_evasion
+fitness_modes.stage3_full     = staged_fitness.stage3_full
 
 -------------------------------------------------------------------------------
-function AutoPlayer_NEAT.init(search_path_length, mutate_chance, mutate_percentage, add_neuron_chance, add_link_chance, loopback_chance, ann_layers, ann_mode, crossover, fitness_mode, autoplayer_neat_speciate, neat_initial_links, neat_fully_connected, negative_weight_and_activation_initialization, autoplayer_neat_add_neuron_with_unit_activation, start_idle, start_on_center)
+function AutoPlayer_NEAT.init(search_path_length, mutate_chance, mutate_percentage, add_neuron_chance, add_link_chance, loopback_chance, ann_layers, ann_mode, crossover, fitness_mode, autoplayer_neat_speciate, neat_initial_links, neat_fully_connected, negative_weight_and_activation_initialization, autoplayer_neat_add_neuron_with_unit_activation, start_idle, start_on_center, max_steps_per_life)
 	--AutoPlayer.init(search_path_length, mutate_chance, mutate_percentage, ann_layers, ann_mode, crossover, autoplayer_ann_backpropagation, autoplayer_fitness_mode, collision_purge, rotate_purge, initial_bias)
 	AutoPlayer_NEAT._search_path_length = search_path_length
 
@@ -116,6 +107,8 @@ function AutoPlayer_NEAT.init(search_path_length, mutate_chance, mutate_percenta
 
 	qpd.ann_neat:set_negative_weight_initialization(negative_weight_and_activation_initialization)
 	qpd.ann_neat:set_add_neuron_with_unit_activation(autoplayer_neat_add_neuron_with_unit_activation)
+	AutoPlayer_NEAT._max_steps_per_life = (max_steps_per_life and max_steps_per_life > 0)
+		and max_steps_per_life or nil
 end
 
 function AutoPlayer_NEAT:new(o)
@@ -244,6 +237,13 @@ end
 
 function AutoPlayer_NEAT:update(dt, speed, ghost_state, ...)
 	if (self._is_active) then
+		-- Step limit: end life when update count reaches the cap (0 = disabled).
+		if AutoPlayer_NEAT._max_steps_per_life
+				and self:get_update_count() >= AutoPlayer_NEAT._max_steps_per_life then
+			self._is_active = false
+			return
+		end
+
 		AutoPlayerAnnModes.update[AutoPlayer_NEAT._ann_mode](self, AutoPlayer_NEAT._grid, AutoPlayer_NEAT._search_path_length, ghost_state, ...)
 
 

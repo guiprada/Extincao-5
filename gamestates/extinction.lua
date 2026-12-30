@@ -235,7 +235,8 @@ function gs.load(map_file_path)
 		else
 			os.execute('mkdir -p "' .. gs._run_dir .. '"')
 		end
-		gs._last_saved_generation = -1
+		gs._last_saved_count      = 0
+		gs._checkpoint_interval   = gs.game_conf.autoplayer_checkpoint_interval or 50
 
 		-- Keep logs/ working as before (data files land in the run dir now).
 		local this_log_path = gs._run_dir .. "/run"
@@ -357,7 +358,8 @@ function gs.load(map_file_path)
 				gs.game_conf.autoplayer_neat_negative_weight_initialization,
 				gs.game_conf.autoplayer_neat_add_neuron_with_unit_activation,
 				gs.game_conf.autoplayer_start_idle,
-				gs.game_conf.autoplayer_start_on_center
+				gs.game_conf.autoplayer_start_on_center,
+				gs.game_conf.autoplayer_max_steps_per_life
 			)
 			gs.AutoPlayerPopulation = GeneticPopulation:new(
 				AutoPlayer_NEAT,
@@ -554,11 +556,11 @@ function gs.update(dt)
 
 		gs.AutoPlayerPopulation:update(dt, autoplayer_speed, gs.ghost_state)
 
-		-- Checkpoint at every generation boundary (configurable; NEAT only).
+		-- Checkpoint every autoplayer_checkpoint_interval player replacements.
 		if gs.game_conf.autoplayer_neat_enable and gs._run_dir then
-			local gen = gs.AutoPlayerPopulation:get_generation()
-			if gen > gs._last_saved_generation then
-				gs._last_saved_generation = gen
+			local count = gs.AutoPlayerPopulation._count
+			if count - gs._last_saved_count >= gs._checkpoint_interval then
+				gs._last_saved_count = count
 				pop_io.save(gs._run_dir, gs.AutoPlayerPopulation)
 			end
 		end

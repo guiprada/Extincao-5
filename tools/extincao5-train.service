@@ -4,13 +4,13 @@
 # Extincao-5-local.  After each full 3-stage run the service restarts
 # automatically, using a fresh timestamp seed each time.
 #
-# Installation (run once as the user who owns the project):
+# Installation (run once as root or via sudo):
 #
-#   # 1. Copy the unit file into place
+#   # 1. Edit User= and WorkingDirectory= below to match the machine
+#   #    (replace CHANGE_ME with the user who owns the project directory)
+#
+#   # 2. Copy the unit file into place, reload systemd, and enable it
 #   sudo cp tools/extincao5-train.service /etc/systemd/system/
-#
-#   # 2. Edit WorkingDirectory below to match the actual project path,
-#   #    then reload systemd and enable the service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable extincao5-train.service
 #   sudo systemctl start  extincao5-train.service
@@ -43,17 +43,25 @@ After=network.target
 [Service]
 Type=simple
 
-# ---- CHANGE THIS to the actual project path on Extincao-5-local ----
-WorkingDirectory=/home/user/Extincao-5
+# ---- CHANGE THESE to match the deployment machine ----
+# User must own WorkingDirectory and have read/write access.
+# Never run as root — a misconfigured training script should not be able
+# to overwrite system files.
+User=CHANGE_ME
+WorkingDirectory=/home/CHANGE_ME/Extincao-5
 
 ExecStart=/bin/bash tools/train_staged.sh
 
-# Restart after each completed run (continuous training) or after a crash.
-Restart=on-failure
-RestartSec=120
+# Restart=always so a completed run immediately starts the next one, and
+# a crash also restarts automatically.  The seed file (training/current_seed.txt)
+# controls whether the next run is a continuation or a fresh start:
+#   * file present  → same seed, resumes from last checkpoint
+#   * file absent   → new timestamp seed, fresh training run
+RestartSec=30
+Restart=always
 
 # --- Resource limits ---
-# Lowest CPU and I/O priority so training never interferes with deploy.
+# Lowest CPU and I/O priority so training never interferes with other work.
 Nice=19
 CPUSchedulingPolicy=idle
 IOSchedulingClass=idle

@@ -79,9 +79,10 @@ qpd.fonts.load(qpd.files.fonts_conf)   -- calls newFont -> returns _stub_font
 -- ============================================================
 -- Parse arguments
 -- ============================================================
-local max_updates  = nil   -- set below after flag parsing
-local max_players  = nil   -- stop after this many autoplayer replacements
-local resume_dir   = nil
+local max_updates   = nil   -- set below after flag parsing
+local max_players   = nil   -- stop after this many autoplayer replacements
+local resume_dir    = nil
+local clear_history = false -- when true: wipe population history after --resume
 local sentinel_file = nil  -- written by batch launcher to detect completion
 _BATCH_CONF = nil          -- conf overrides table populated by --conf flags
 local _conf_value = require "conf_value"
@@ -105,6 +106,9 @@ do
 		elseif arg[i] == "--sentinel" and arg[i+1] then
 			sentinel_file = arg[i+1]
 			i = i + 2
+		elseif arg[i] == "--clear-history" then
+			clear_history = true
+			i = i + 1
 		elseif arg[i] == "--conf-file" and arg[i+1] then
 			-- --conf-file path  loads a key=value conf file into _BATCH_CONF
 			local f = io.open(arg[i+1])
@@ -179,6 +183,15 @@ local ok, err = xpcall(function()
 		else
 			print("[WARN] [headless] --resume: could not restore population from " .. resume_dir)
 		end
+	end
+
+	-- --clear-history: wipe the population's fitness history so the
+	-- previous stage's scores do not dominate roulette selection.
+	-- Use when transitioning to a new training stage (not for crash recovery).
+	if clear_history and extinction.AutoPlayerPopulation then
+		extinction.AutoPlayerPopulation._history             = {}
+		extinction.AutoPlayerPopulation._history_fitness_sum = 0
+		print("[headless] --clear-history: population history cleared for new stage")
 	end
 
 	-- Use max_dt for every tick: deterministic, physics-safe steps.

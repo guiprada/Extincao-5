@@ -123,6 +123,57 @@ t:ok(headless(
     "stage2 crash recovery exits cleanly")
 
 -- ============================================================
+-- eval_top --verify-ghost-reset: ghosts repositioned after each death
+-- Stage 2 has 4 ghosts.  Uses the real game code path: fails if
+-- pop.replace override omits the _player_caught_callback call.
+-- Ghost start positions from gamestates/extinction.lua:
+--   ghost1:(2,2)  ghost2:(27,13)  ghost3:(2,13)  ghost4:(27,2)
+-- ============================================================
+
+local GHOST_START = {{2,2},{27,13},{2,13},{27,2}}
+local ghost_out   = "/tmp/ghost_reset_" .. SEED .. ".txt"
+os.execute("rm -f " .. ghost_out)
+os.execute("rm -rf /tmp/ghost_reset_eval_" .. SEED)
+
+-- top_n=1 eval_lives=1: one genome, one death; [ghost_reset] lines printed.
+run(LUA .. " tools/eval_top.lua" ..
+    " runs/neat_b1_stage2_evasion/" .. SEED .. "/population.lua" ..
+    " 1 1 /tmp/ghost_reset_eval_" .. SEED ..
+    " --conf-file tools/train_b1.conf" ..
+    " --conf-file tools/train_stage2.conf" ..
+    " --verify-ghost-reset" ..
+    " > " .. ghost_out .. " 2>&1")
+
+local ghost_pos = {}
+do
+    local f = io.open(ghost_out)
+    if f then
+        for line in f:lines() do
+            local gi, cx, cy = line:match("%[ghost_reset%] ghost(%d+) (%d+) (%d+)")
+            if gi then ghost_pos[tonumber(gi)] = {tonumber(cx), tonumber(cy)} end
+        end
+        f:close()
+    end
+end
+os.execute("rm -f " .. ghost_out .. " ; rm -rf /tmp/ghost_reset_eval_" .. SEED)
+
+t:ok(#ghost_pos >= 4,
+    "eval_top --verify-ghost-reset: 4 ghost positions emitted after first death")
+
+for gi, exp in ipairs(GHOST_START) do
+    local got = ghost_pos[gi]
+    if got then
+        t:ok(got[1] == exp[1] and got[2] == exp[2],
+            string.format("eval_top ghost%d at (%d,%d) after death [got (%d,%d)]",
+                gi, exp[1], exp[2], got[1], got[2]))
+    else
+        t:ok(false, string.format(
+            "eval_top ghost%d: position missing (expected (%d,%d))",
+            gi, exp[1], exp[2]))
+    end
+end
+
+-- ============================================================
 -- Stage 3: full game
 -- ============================================================
 

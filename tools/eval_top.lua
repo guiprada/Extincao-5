@@ -80,6 +80,9 @@ end
 
 local _conf_value = require "conf_value"
 _BATCH_CONF = {}
+-- When true, prints ghost grid positions after the first player death and exits.
+-- Used by the integration test to verify ghost-reset behaviour without mocks.
+local _verify_ghost_reset = false
 
 local i = 5
 while arg[i] do
@@ -99,6 +102,9 @@ while arg[i] do
 		local key, raw = arg[i+1]:match("^([^=]+)=(.*)$")
 		if key then _BATCH_CONF[key] = _conf_value(raw) end
 		i = i + 2
+	elseif arg[i] == "--verify-ghost-reset" then
+		_verify_ghost_reset = true
+		i = i + 1
 	else
 		i = i + 1
 	end
@@ -194,6 +200,16 @@ local ok, err = xpcall(function()
 			genome_done = life_count >= eval_lives
 			if self_pop._player_caught_callback then
 				self_pop:_player_caught_callback()
+			end
+			-- Print ghost grid positions after callback for integration test.
+			-- Output read by --verify-ghost-reset; only emitted for the first death.
+			if _verify_ghost_reset and life_count == 1 then
+				local ghosts = extinction.GhostPopulation:get_population()
+				for gi, g in ipairs(ghosts) do
+					io.write(string.format("[ghost_reset] ghost%d %d %d\n",
+						gi, g._cell.x, g._cell.y))
+				end
+				io.flush()
 			end
 			a:reset({ann = ann})
 			a._fitness          = 0

@@ -174,9 +174,12 @@ extract_and_keep_best() {
     if awk "BEGIN { exit !($fitness > $best_score) }"; then
         echo "[train_staged] new best (${fitness} > ${best_score}) → ${best_dir}/"
         rm -rf "$best_dir"
-        cp -r "$seed_dir" "$best_dir"
+        # Move rather than copy: saves disk space and avoids keeping a duplicate.
+        mv "$seed_dir" "$best_dir"
     else
         echo "[train_staged] keeping previous best (${best_score} >= ${fitness})"
+        # Discard this run's candidate; best/ already holds the best-ever genome.
+        rm -rf "$seed_dir"
     fi
 }
 

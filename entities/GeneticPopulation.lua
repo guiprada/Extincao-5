@@ -101,8 +101,14 @@ function GeneticPopulation:add_to_history(actor)
 			-- history count
 			if self._speciatable then
 				local removed_species_id = lowest._specie_id
-				self._species_history_count[removed_species_id] = self._species_history_count[removed_species_id] - 1
-				self:check_extinct(removed_species_id)
+				-- Guard against extinct-species IDs that survived in history
+				-- entries from a previous stage's checkpoint but are no longer
+				-- tracked in _species_history_count after restore.
+				if self._species_history_count[removed_species_id] ~= nil then
+					self._species_history_count[removed_species_id] =
+						self._species_history_count[removed_species_id] - 1
+					self:check_extinct(removed_species_id)
+				end
 			end
 
 			-- history
@@ -192,9 +198,32 @@ function GeneticPopulation:_selection()
 end
 
 function GeneticPopulation:replace(i)
+	local this_actor = self._population[i]
+
+	-- Multi-life: run each genome for _lives_per_genome lives before scoring.
+	-- Set self._lives_per_genome (> 1) in extinction.lua to enable.
+	local lives = self._lives_per_genome or 1
+	if lives > 1 then
+		this_actor._life_fitness_sum = (this_actor._life_fitness_sum or 0.0)
+			+ (this_actor._fitness or 0.0)
+		this_actor._life_count_done  = (this_actor._life_count_done  or 0) + 1
+
+		if this_actor._life_count_done < lives then
+			-- Not done yet: restart this genome for another life.
+			-- Passing the existing ann preserves the genome; all telemetry
+			-- (position, stats, lifetime, etc.) is reset by reset().
+			this_actor:reset({ann = this_actor._ann})
+			return
+		end
+
+		-- All lives done: replace _fitness with the per-life average.
+		this_actor._fitness = this_actor._life_fitness_sum / this_actor._life_count_done
+		this_actor._life_fitness_sum = 0.0
+		this_actor._life_count_done  = 0
+	end
+
 	self._count = self._count + 1
 
-	local this_actor = self._population[i]
 	self:add_to_history(this_actor)
 
 	if self._player_caught_callback and (this_actor:type() == "player") then

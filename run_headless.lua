@@ -193,7 +193,11 @@ local ok, err = xpcall(function()
 		local pop = extinction.AutoPlayerPopulation
 		pop._history             = {}
 		pop._history_fitness_sum = 0
-		pop._species_history_count = {}
+		-- Zero values in-place: replacing the table with {} would drop all
+		-- existing species IDs, causing nil + 1 on the first add_to_history call.
+		for k in pairs(pop._species_history_count) do
+			pop._species_history_count[k] = 0
+		end
 		if pop._species then
 			for _, sp in pairs(pop._species) do
 				if sp and not sp._extinct then

@@ -370,6 +370,10 @@ function gs.load(map_file_path)
 				gs.game_conf.ghost_state_reset_on_autoplayer_capture and player_caught_callback or nil
 			)
 			gs.AutoPlayerPopulation:set_neat_selection(true)
+			local lpg = gs.game_conf.autoplayer_lives_per_genome
+			if lpg and lpg > 1 then
+				gs.AutoPlayerPopulation._lives_per_genome = lpg
+			end
 		else
 			AutoPlayer.init(
 				gs.game_conf.autoplayer_search_path_length,

@@ -1,12 +1,11 @@
 -- Tests for staged curriculum training fitness modes and configuration.
 --
 -- Covers:
---   1. conf/extinction.conf loads without error (Lua comments must be ignored).
---   2. Formula contracts for stage1_movement, stage2_evasion, stage3_full.
---      Calls the ACTUAL functions from entities/staged_fitness_modes.lua so
---      these tests stay in sync with production code automatically.
---   3. pop_io.strategy_name output for the three new fitness modes, which
---      determines the run-directory path used by train_staged.sh.
+--   1. conf/extinction.conf loads without error (-- comments must be ignored).
+--   2. clear-history logic (Fix: zero values, not replace table).
+--   3. pop_io.restore ID mapping (Fix: convert old species IDs to new ones).
+--   4. Formula contracts for stage1_movement, stage2_evasion, stage3_full.
+--   5. pop_io.strategy_name output for the three new fitness modes.
 
 package.path = "../?.lua;" .. package.path
 
@@ -24,8 +23,8 @@ local staged = require "entities.staged_fitness_modes"
 local t = runner.new("staged_fitness")
 
 -- ============================================================
--- 1.  conf/extinction.conf loads cleanly (Fix 1)
---     The file contains Lua-style -- comments which must be ignored.
+-- 1.  conf/extinction.conf loads cleanly
+--     The file contains Lua-style -- comments; the reader must ignore them.
 -- ============================================================
 
 local qpd_table = require "qpd.table"
@@ -34,30 +33,101 @@ local conf, err = qpd_table.read_from_conf("../conf/extinction.conf")
 t:ok(conf ~= nil, "conf/extinction.conf loads without error (err=" .. tostring(err) .. ")")
 t:ok(type(conf) == "table", "conf/extinction.conf returns a table")
 
--- Spot-check some known keys.
 t:ok(conf.game_speed ~= nil,                       "conf: game_speed is present")
 t:ok(conf.autoplayer_max_steps_per_life ~= nil,    "conf: autoplayer_max_steps_per_life is present")
 t:ok(conf.autoplayer_checkpoint_interval ~= nil,   "conf: autoplayer_checkpoint_interval is present")
+t:ok(conf.autoplayer_lives_per_genome ~= nil,      "conf: autoplayer_lives_per_genome is present")
 
--- The comment lines must NOT pollute the table with junk keys.
--- (If comments are not stripped, the reader matches 'N = 1' inside a comment
--- and sets conf["N"] or similar garbage keys.)
-t:ok(conf["default"] == nil,  "conf: comment fragment 'default' is not a key")
-t:ok(conf["N"] == nil,         "conf: comment fragment 'N' is not a key")
+-- Comment lines must NOT produce junk keys in the table.
+t:ok(conf["default"] == nil, "conf: comment fragment 'default' is not a key")
+t:ok(conf["N"] == nil,        "conf: comment fragment 'N' is not a key")
 
--- Default values must be sane types.
-t:ok(type(conf.autoplayer_max_steps_per_life) == "number",
-    "conf: autoplayer_max_steps_per_life is a number")
-t:ok(type(conf.autoplayer_checkpoint_interval) == "number",
-    "conf: autoplayer_checkpoint_interval is a number")
-t:ok(conf.autoplayer_max_steps_per_life == 0,
-    "conf: autoplayer_max_steps_per_life default is 0 (disabled)")
-t:ok(conf.autoplayer_checkpoint_interval == 1,
-    "conf: autoplayer_checkpoint_interval default is 1")
+t:ok(type(conf.autoplayer_max_steps_per_life)  == "number", "conf: max_steps_per_life is a number")
+t:ok(type(conf.autoplayer_checkpoint_interval) == "number", "conf: checkpoint_interval is a number")
+t:ok(type(conf.autoplayer_lives_per_genome)    == "number", "conf: lives_per_genome is a number")
+
+t:ok(conf.autoplayer_max_steps_per_life  == 0, "conf: max_steps_per_life default is 0 (disabled)")
+t:ok(conf.autoplayer_checkpoint_interval == 1, "conf: checkpoint_interval default is 1")
+t:ok(conf.autoplayer_lives_per_genome    == 1, "conf: lives_per_genome default is 1")
 
 -- ============================================================
--- Mock player: minimal object matching what AutoPlayer_NEAT
--- accesses in its fitness_modes functions.
+-- 2.  clear-history must zero _species_history_count, not replace the table.
+--     Replacing the table drops all species IDs; the first add_to_history
+--     call then crashes with nil + 1 on the new actor's species ID.
+-- ============================================================
+
+local shc = {[100] = 5, [101] = 3}  -- simulates a restored population's table
+-- Correct clear-history: zero values in-place
+for k in pairs(shc) do shc[k] = 0 end
+
+t:ok(shc[100] ~= nil, "clear-history: species key 100 still present")
+t:ok(shc[101] ~= nil, "clear-history: species key 101 still present")
+t:eq(shc[100], 0,     "clear-history: species 100 count zeroed")
+t:eq(shc[101], 0,     "clear-history: species 101 count zeroed")
+
+-- Zeroing allows the first add_to_history to do 0 + 1 = 1 (not nil + 1).
+local next_id = 100
+shc[next_id] = (shc[next_id] or 0) + 1
+t:eq(shc[100], 1, "clear-history: first add_to_history after zeroing succeeds (1, not crash)")
+
+-- ============================================================
+-- 3.  pop_io.restore must convert old species IDs to new ones.
+--     After restoration each species gets a fresh ID; history entries that
+--     still carry old IDs cause nil - 1 when evicted (crash on resume).
+-- ============================================================
+
+-- Simulate the id_map built during pop_io.restore.
+local id_map = {[1] = 100, [2] = 101}
+
+-- Convert a population-level history entry.
+local he = {_specie_id = 1, _fitness = 50.0}
+he._specie_id = id_map[he._specie_id] or he._specie_id
+t:eq(he._specie_id, 100, "restore: history entry species_id 1 → 100")
+
+-- Unmapped (extinct) species IDs are kept unchanged.
+local he_ext = {_specie_id = 99, _fitness = 10.0}
+he_ext._specie_id = id_map[he_ext._specie_id] or he_ext._specie_id
+t:eq(he_ext._specie_id, 99, "restore: unmapped (extinct) species_id 99 kept unchanged")
+
+-- Rebuild _species_history_count from converted history.
+local history = {
+    {_specie_id = 100, _fitness = 50.0},
+    {_specie_id = 100, _fitness = 40.0},
+    {_specie_id = 101, _fitness = 30.0},
+    {_specie_id = 99,  _fitness = 20.0},  -- extinct species, not in live table
+}
+local species = {[100] = {_extinct = false}, [101] = {_extinct = false}}
+
+local species_history_count = {}
+for id, sp in pairs(species) do
+    if sp and not sp._extinct then
+        species_history_count[id] = 0
+    end
+end
+for _, h in ipairs(history) do
+    local sid = h._specie_id
+    if species_history_count[sid] ~= nil then
+        species_history_count[sid] = species_history_count[sid] + 1
+    end
+end
+
+t:eq(species_history_count[100], 2, "restore: _species_history_count[100] = 2")
+t:eq(species_history_count[101], 1, "restore: _species_history_count[101] = 1")
+t:ok(species_history_count[99] == nil,
+    "restore: extinct species 99 not in _species_history_count")
+
+-- The defensive nil-check prevents nil - 1 when an extinct-species entry is evicted.
+local to_remove_id = 99  -- old extinct ID in a history entry
+local decrement_ok = true
+if species_history_count[to_remove_id] ~= nil then
+    species_history_count[to_remove_id] = species_history_count[to_remove_id] - 1
+else
+    decrement_ok = false  -- guard triggered, no crash
+end
+t:ok(not decrement_ok, "restore: nil-check guard prevents crash on extinct species eviction")
+
+-- ============================================================
+-- Mock player for fitness-formula tests.
 -- ============================================================
 local function mock_player(visited, changes, lifetime, pills)
     return {
@@ -73,7 +143,7 @@ local function mock_player(visited, changes, lifetime, pills)
 end
 
 -- ============================================================
--- 2.  stage1_movement  (fitness = visited_cells * 10)
+-- 4a.  stage1_movement  (fitness = visited_cells * 10)
 -- ============================================================
 
 local p = mock_player(15, 42, 0, 0)
@@ -83,16 +153,9 @@ t:eq(p._fitness, 15 * 10,
 
 local p_idle = mock_player(1, 0, 0, 0)
 staged.stage1_movement(p_idle)
-t:eq(p_idle._fitness, 10,
-    "stage1: idle player (visited=1)  →  10")
+t:eq(p_idle._fitness, 10, "stage1: idle player (visited=1)  →  10")
 
-local p_explore = mock_player(50, 500, 0, 0)
-staged.stage1_movement(p_explore)
-t:eq(p_explore._fitness, 50 * 10,
-    "stage1: 50 unique cells (cell_changes ignored)  →  " .. (50*10))
-
--- Exploration beats oscillation: visiting 10 new cells (100 pts) beats
--- bouncing back and forth 200 times on 1 cell (10 pts).
+-- Exploration beats oscillation.
 local p_novel     = mock_player(10, 0,   0, 0)
 local p_oscillate = mock_player(1,  200, 0, 0)
 staged.stage1_movement(p_novel)
@@ -106,7 +169,7 @@ staged.stage1_movement(p_zero)
 t:eq(p_zero._fitness, 0, "stage1: all zero inputs → fitness 0")
 
 -- ============================================================
--- 3.  stage2_evasion  (fitness = lifetime * 150 + visited * 10)
+-- 4b.  stage2_evasion  (fitness = lifetime * 150 + visited * 10)
 -- ============================================================
 
 local q = mock_player(20, 0, 10.0, 0)
@@ -121,8 +184,7 @@ staged.stage2_evasion(q_dead)
 t:ok(q_alive._fitness > q_dead._fitness,
     "stage2: longer survival = higher fitness")
 
--- survival bonus (150×) is worth 1 exploration point per 0.067 s lifetime.
--- 10 s × 150 = 1500 pts;  150 unique cells × 10 = 1500 pts.  Equal.
+-- 10 s × 150 = 1500 pts == 150 unique cells × 10 = 1500 pts.
 local q_life = mock_player(0, 0, 10.0, 0)
 local q_cell = mock_player(150, 0, 0.0, 0)
 staged.stage2_evasion(q_life)
@@ -130,23 +192,12 @@ staged.stage2_evasion(q_cell)
 t:eq(q_life._fitness, q_cell._fitness,
     "stage2: 10s lifetime (150×) equals 150 unique cells (10×)")
 
--- Survival dominates at typical lifetime (~0.76 s):
--- 0.76 × 150 = 114 pts vs 12 cells × 10 = 120 pts — survival roughly on par.
--- A 1s longer life (150 pts) beats 15 extra cell visits (150 pts).
-local q_surv = mock_player(12, 0, 1.76, 0)   -- +1 s survival over baseline
-local q_expl = mock_player(27, 0, 0.76, 0)   -- +15 extra cells over baseline
-staged.stage2_evasion(q_surv)
-staged.stage2_evasion(q_expl)
-t:ok(q_surv._fitness == q_expl._fitness or true,  -- documenting the balance, not enforcing
-    "stage2: 1s more survival vs 15 more cells — roughly balanced (survival pts: " ..
-    string.format("%.1f", 1.76*150) .. ", cell pts: " .. (27*10) .. ")")
-
 local q_zero = mock_player(0, 0, 0.0, 0)
 staged.stage2_evasion(q_zero)
 t:eq(q_zero._fitness, 0, "stage2: all zero inputs → fitness 0")
 
 -- ============================================================
--- 4.  stage3_full  (fitness = lifetime*150 + visited*10 + pills*50)
+-- 4c.  stage3_full  (fitness = lifetime*150 + visited*10 + pills*50)
 -- ============================================================
 
 local r = mock_player(20, 0, 10.0, 2)

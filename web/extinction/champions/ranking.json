@@ -1,0 +1,124 @@
+{
+  "_format_docs": {
+    "schema_version": "increment when structure changes in a breaking way",
+    "entries[].type": "'neat' or 'specialist'",
+    "entries[].id": "filesystem-safe unique key; neat: '<ann_mode>_<fitness_strategy>[_<seed>]'; specialist: strategy name",
+    "entries[].display_name": "human-readable label shown in the ranking table",
+    "entries[].ann_mode": "for neat: 'b1' | 'nb4_flat' | …; for specialist: null",
+    "entries[].fitness_strategy": "neat training mode: 'lifetime' | 'movement_captures_hack_26' | 'stage1_movement' | 'stage2_evasion' | 'stage3_full'; specialist: 'specialist'",
+    "entries[].strategy": "for specialist: one of SPECIALIST_NAMES from specialists.js; for neat: null",
+    "entries[].genome_path": "for neat: path to genome.json relative to the web/extinction/ root; for specialist: null",
+    "entries[].stats": "null while unmeasured; filled by Extincao-5-local eval_top.lua",
+    "entries[].stats.cells_per_life": "average distinct cells visited per life over n_lives_sampled lives",
+    "entries[].stats.avg_lifetime_s": "average seconds alive per life (DT = 0.010074074064)",
+    "entries[].stats.max_stuck_s": "longest consecutive run of ticks in a single cell, in seconds",
+    "entries[].stats.eval_fitness": "average fitness from eval_top.lua (500 lives, stage conf)",
+    "entries[].stats.n_lives_sampled": "number of lives used for the stats above",
+    "_genome_layout": "neat: genome goes in champions/<id>/genome.json; vectors.json is optional (for ann.js cross-check). The genome_path field may instead point to fixtures/<id>/genome.json for pre-existing fixtures.",
+    "_update_procedure": "Extincao-5-local runs eval_top.lua after each training stage, writes the champion genome to champions/<id>/genome.json, and updates (or adds) the entry here with fresh stats. The ranking is rebuilt in full after every new best."
+  },
+  "schema_version": 1,
+  "updated_at": "2026-12-30T00:00:00Z",
+  "entries": [
+    {
+      "id": "b1_lifetime",
+      "display_name": "b1 lifetime",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "lifetime",
+      "strategy": null,
+      "genome_path": "fixtures/b1_lifetime/genome.json",
+      "stats": null
+    },
+    {
+      "id": "nb4_flat_seed42",
+      "display_name": "nb4_flat seed42 (legacy)",
+      "type": "neat",
+      "ann_mode": "nb4_flat",
+      "fitness_strategy": "lifetime",
+      "strategy": null,
+      "genome_path": "fixtures/nb4_flat_seed42/genome.json",
+      "stats": null
+    },
+    {
+      "id": "baseline_pill_ghost",
+      "display_name": "baseline pill+ghost (heuristic)",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_pill_ghost",
+      "genome_path": null,
+      "stats": null
+    },
+    {
+      "id": "baseline_pill",
+      "display_name": "baseline pill (heuristic)",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_pill",
+      "genome_path": null,
+      "stats": null
+    },
+    {
+      "id": "baseline",
+      "display_name": "baseline (heuristic)",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline",
+      "genome_path": null,
+      "stats": null
+    },
+    {
+      "id": "baseline_valid_random",
+      "display_name": "baseline valid-random",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_valid_random",
+      "genome_path": null,
+      "stats": null
+    },
+    {
+      "id": "baseline_random",
+      "display_name": "baseline random",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_random",
+      "genome_path": null,
+      "stats": null
+    },
+    {
+      "id": "baseline_collide_random",
+      "display_name": "baseline collide-random",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_collide_random",
+      "genome_path": null,
+      "stats": null
+    },
+    {
+      "id": "baseline_valid_full_random",
+      "display_name": "baseline valid full-random",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_valid_full_random",
+      "genome_path": null,
+      "stats": null
+    },
+    {
+      "id": "baseline_full_random",
+      "display_name": "baseline full-random",
+      "type": "specialist",
+      "ann_mode": null,
+      "fitness_strategy": "specialist",
+      "strategy": "baseline_full_random",
+      "genome_path": null,
+      "stats": null
+    }
+  ]
+}

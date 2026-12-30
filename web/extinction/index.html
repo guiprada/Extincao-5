@@ -8,6 +8,7 @@
          display: flex; flex-direction: column; align-items: flex-start;
          padding: 1rem; gap: .75rem; min-height: 100vh; }
   h1 { font-size: 1rem; letter-spacing: .08em; color: #aaa; }
+  h2 { font-size: .85rem; letter-spacing: .06em; color: #888; margin-top: .25rem; }
   canvas { image-rendering: pixelated; border: 1px solid #333;
            max-width: 100%; max-height: calc(100vh - 5rem); width: auto;
            height: auto; display: block; }
@@ -19,6 +20,22 @@
   button:disabled { opacity: .4; cursor: default; }
   #status { color: #888; font-size: 12px; }
   #info   { font-size: 12px; color: #666; }
+
+  /* ranking */
+  #ranking { width: 100%; max-width: 680px; }
+  #ranking table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  #ranking th { color: #888; text-align: left; padding: .25rem .5rem;
+                border-bottom: 1px solid #333; white-space: nowrap; }
+  #ranking td { padding: .2rem .5rem; border-bottom: 1px solid #1e1e1e;
+                white-space: nowrap; }
+  #ranking tr:hover td { background: #1a1a1a; cursor: pointer; }
+  #ranking tr.active td { background: #1a2a1a; }
+  #ranking tr.active td:first-child::before { content: "▶ "; color: #4a4; }
+  .tag-neat     { color: #6af; }
+  .tag-spec     { color: #fa6; }
+  .tag-strategy { color: #aaa; font-style: italic; }
+  .stat-num     { color: #ccc; }
+  .stat-null    { color: #444; }
 </style>
 
 <h1>Extincao-5 — champion playback</h1>
@@ -40,9 +57,15 @@
 <div id="status">loading…</div>
 <div id="info"></div>
 
+<div id="ranking">
+  <h2>Champion Ranking</h2>
+  <div id="ranking-body">loading ranking…</div>
+</div>
+
 <script type="module">
 import { GameState, loadTrace } from "./game.js";
 import { buildNetwork }         from "./ann.js";
+import { specialists }          from "./specialists.js";
 
 const SCALE = 1;
 
@@ -136,29 +159,122 @@ function render(ctx, gs) {
 }
 
 const BUILTIN_GENOME = "fixtures/b1_lifetime/genome.json";
+const RANKING_URL    = "champions/ranking.json";
+
+// ---- champion loading -----------------------------------------------------------
 
 async function loadChampionAnn() {
   try {
     const r = await fetch("champion/genome.json");
     if (!r.ok) throw new Error("not found");
     const data = await r.json();
-    return { ann: buildNetwork(data), source: "champion/genome.json" };
+    return { ann: buildNetwork(data), strategy: null, source: "champion/genome.json", id: null };
   } catch (_) {
     const data = await fetch(BUILTIN_GENOME).then(r => r.json());
-    return { ann: buildNetwork(data), source: BUILTIN_GENOME };
+    return { ann: buildNetwork(data), strategy: null, source: BUILTIN_GENOME, id: "b1_lifetime" };
   }
+}
+
+// Load a ranking entry: returns { ann, strategy, source, id }.
+async function loadEntry(entry) {
+  if (entry.type === "specialist") {
+    const fn = specialists[entry.strategy];
+    if (!fn) throw new Error(`unknown specialist strategy: ${entry.strategy}`);
+    return { ann: null, strategy: fn, source: entry.display_name, id: entry.id };
+  }
+  const r = await fetch(entry.genome_path);
+  if (!r.ok) throw new Error(`genome fetch ${r.status}: ${entry.genome_path}`);
+  const data = await r.json();
+  return { ann: buildNetwork(data), strategy: null, source: entry.genome_path, id: entry.id };
+}
+
+// ---- ranking UI -----------------------------------------------------------------
+
+async function loadRanking() {
+  try {
+    const r = await fetch(RANKING_URL);
+    if (!r.ok) return null;
+    return r.json();
+  } catch (_) {
+    return null;
+  }
+}
+
+function fmtStat(v, digits) {
+  if (v == null) return '<span class="stat-null">—</span>';
+  return `<span class="stat-num">${(+v).toFixed(digits ?? 1)}</span>`;
+}
+
+let rankingEntries = [];
+
+function renderRanking(ranking, activeId, onSelect) {
+  const el = document.getElementById("ranking-body");
+  if (!ranking || !ranking.entries || ranking.entries.length === 0) {
+    el.textContent = "no ranking data";
+    return;
+  }
+  rankingEntries = ranking.entries;
+
+  let html = '<table><thead><tr>'
+    + '<th>Champion</th><th>Strategy</th><th>Mode</th>'
+    + '<th title="cells per life">cells/life</th>'
+    + '<th title="average lifetime (s)">avg life</th>'
+    + '<th title="max time stuck in one cell (s)">max stuck</th>'
+    + '</tr></thead><tbody>';
+
+  for (const e of ranking.entries) {
+    const isActive = e.id === activeId;
+    const cls      = isActive ? ' class="active"' : '';
+    const typeTag  = e.type === "neat"
+      ? `<span class="tag-neat">${e.ann_mode ?? ""}</span>`
+      : `<span class="tag-spec">specialist</span>`;
+    const stratTag = e.type === "specialist"
+      ? `<span class="tag-strategy">${e.strategy}</span>`
+      : `<span class="tag-strategy">${e.fitness_strategy}</span>`;
+    const s = e.stats || {};
+    html += `<tr${cls} data-id="${e.id}">`
+      + `<td>${e.display_name}</td>`
+      + `<td>${stratTag}</td>`
+      + `<td>${typeTag}</td>`
+      + `<td>${fmtStat(s.cells_per_life, 1)}</td>`
+      + `<td>${fmtStat(s.avg_lifetime_s, 1)}</td>`
+      + `<td>${fmtStat(s.max_stuck_s, 1)}</td>`
+      + `</tr>`;
+  }
+  html += '</tbody></table>';
+  el.innerHTML = html;
+
+  el.querySelectorAll("tr[data-id]").forEach(row => {
+    row.addEventListener("click", () => {
+      const id = row.getAttribute("data-id");
+      const entry = rankingEntries.find(e => e.id === id);
+      if (entry) onSelect(entry);
+    });
+  });
+}
+
+function setActiveRankingRow(id) {
+  document.querySelectorAll("#ranking-body tr[data-id]").forEach(row => {
+    row.classList.toggle("active", row.getAttribute("data-id") === id);
+  });
 }
 
 async function main() {
   const status = document.getElementById("status");
   const info   = document.getElementById("info");
   let gs, ctx;
+  let trace;        // keep trace around so we can rebuild GameState for new champions
+  let activeId = null;
+
   try {
-    const [trace, { ann, source }] = await Promise.all([
+    const [tr, { ann, strategy, source, id }] = await Promise.all([
       loadTrace("fixtures/full_trace/trace.json"),
       loadChampionAnn(),
     ]);
+    trace    = tr;
+    activeId = id;
     gs  = new GameState(trace, ann);
+    if (strategy) gs.player.setStrategy(strategy);
     ctx = setupCanvas(gs);
     status.textContent = source === BUILTIN_GENOME ? 'loaded (built-in champion)' : 'loaded (champion/genome.json)';
   } catch (e) {
@@ -200,6 +316,22 @@ async function main() {
     document.getElementById("btn-step").disabled = false;
   }
 
+  async function switchChampion(entry) {
+    stopPlay();
+    status.textContent = `loading ${entry.display_name}…`;
+    try {
+      const { ann, strategy, source } = await loadEntry(entry);
+      gs = new GameState(trace, ann);
+      if (strategy) gs.player.setStrategy(strategy);
+      activeId = entry.id;
+      setActiveRankingRow(activeId);
+      doRender();
+      status.textContent = `loaded: ${source}`;
+    } catch (e) {
+      status.textContent = `error loading ${entry.display_name}: ${e.message}`;
+    }
+  }
+
   function loop(ts) {
     if (!playing) return;
     if (lastTs !== null) accum += (ts - lastTs) / 1000 * speed;
@@ -239,6 +371,11 @@ async function main() {
 
   doRender();
   status.textContent = 'ready — press Play or Step';
+
+  // Load ranking and render it; failures are non-fatal.
+  const ranking = await loadRanking();
+  renderRanking(ranking, activeId, switchChampion);
+  if (activeId) setActiveRankingRow(activeId);
 }
 
 main().catch(e => {

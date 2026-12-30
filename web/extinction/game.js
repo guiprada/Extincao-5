@@ -227,6 +227,7 @@ export class Ghost {
 const ANN_MODES = { "17>4": "nb4_flat", "12>1": "b1" };
 
 function annMode(ann) {
+  if (!ann || !ann.layers) return "specialist";  // baseline strategy, no ANN
   const shape = `${ann.layers[0].length}>${ann.layers[ann.layers.length - 1].length}`;
   if (!ANN_MODES[shape]) throw new Error(`unsupported champion: network shape ${shape}`);
   return ANN_MODES[shape];
@@ -254,7 +255,15 @@ export class Player {
     this._lastCx        = -1;
     this._lastCy        = -1;
     this._enabledDirs   = {};  // starts empty like Lua's _enabled_directions = {}
+    this._strategy      = null;  // null for ANN modes; set via setStrategy() for specialists
     this.isActive       = true;
+  }
+
+  // Attach a specialist strategy function (from specialists.js).
+  // Once set, computeANN() calls this instead of the ANN forward pass.
+  setStrategy(strategyFn) {
+    this._strategy = strategyFn;
+    this._mode = "specialist";
   }
 
   get x()         { return this._x; }
@@ -277,12 +286,18 @@ export class Player {
     this.isActive = true;
   }
 
-  // Compute the mode's inputs and run ANN; set _nextDirection.
-  // ghosts: array of {cx, cy} (cell, 1-indexed)
-  // pills: array of {cx, cy}
+  // Compute the mode's inputs and run ANN (or strategy); set _nextDirection.
+  // ghosts    : [{cellX,cellY}, …]  — _gridCell snapshots for this tick
+  // pills     : [{cellX,cellY}, …]
   // ghostState: string
-  // spl: search_path_length (from trace meta)
-  computeANN(ghosts, pills, ghostState, spl) {
+  // spl       : search_path_length (from trace meta)
+  // rng       : (lo,hi)→int — optional RNG for specialist random moves
+  computeANN(ghosts, pills, ghostState, spl, rng) {
+    if (this._strategy) {
+      const defaultRng = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
+      this._strategy(this, this._grid, ghosts, pills, ghostState, spl, rng || defaultRng);
+      return {};
+    }
     return this._mode === "b1"
       ? this._computeB1(ghosts, pills, ghostState, spl)
       : this._computeNb4Flat(ghosts, pills, ghostState, spl);
@@ -721,7 +736,8 @@ export class GameState {
     } else {
       const seenGhosts = this._ghosts.map(g => g._gridCell).filter(Boolean);
       const seenPills  = this._pills.map(pl => pl._gridCell);
-      p.computeANN(seenGhosts, seenPills, effectiveState, this._spl);
+      p.computeANN(seenGhosts, seenPills, effectiveState, this._spl,
+                   (lo, hi) => this._nextDraw(lo, hi));
       p.update(dt, this._playerSpeed);
 
       // grid:update_collision(player): whatever is registered in the player's cell.

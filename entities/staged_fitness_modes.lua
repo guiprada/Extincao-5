@@ -48,4 +48,15 @@ function staged.skill_unstuck(self)
 	self._fitness = self:get_visited_count() * 10 - stuck_ticks
 end
 
+-- Skill: ghost hunt — 4 ghosts, 2 pills.
+-- Pills put ghosts in frightened state; the agent must find pills AND eat ghosts.
+-- Primary reward: eating frightened ghosts (200 pts each).
+-- Secondary: surviving long enough to find pills (50 pts/s).
+-- Tertiary: exploring to reach ghosts and pills (5 pts/cell).
+-- Compared against baseline_pill_ghost specialist; target ≥ 1 ghost eaten per life.
+function staged.skill_ghost_hunt(self)
+	self._fitness = self._ghosts_caught * 200 + self:get_lifetime() * 50
+		+ self:get_visited_count() * 5
+end
+
 return staged

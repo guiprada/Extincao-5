@@ -42,7 +42,7 @@
 # Memory policy: same as extincao5-train.service (512 M hard cap, no swap).
 
 [Unit]
-Description=Extincao-5 skill-based autonomous NEAT training loop
+Description=Extincao-5 skill-based autonomous NEAT training loop (5 skills)
 After=network.target
 
 [Service]

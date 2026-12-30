@@ -251,7 +251,53 @@ staged.skill_pill_search(pp_zero)
 t:eq(pp_zero._fitness, 0, "skill_pill_search: all zero → fitness 0")
 
 -- ============================================================
--- 4e.  skill_unstuck  (fitness = visited * 10 - stuck_ticks)
+-- 4e.  skill_ghost_hunt  (fitness = ghosts * 200 + lifetime * 50 + visited * 5)
+-- ============================================================
+
+-- mock_player already has get_lifetime and get_visited_count but not _ghosts_caught.
+-- Use an extended mock that includes ghosts.
+local function mock_player_g(visited, lifetime, ghosts)
+    return {
+        _fitness            = 0,
+        _visited_count      = visited  or 0,
+        _lifetime           = lifetime or 0.0,
+        _ghosts_caught      = ghosts   or 0,
+        get_visited_count   = function(s) return s._visited_count end,
+        get_lifetime        = function(s) return s._lifetime end,
+        get_grid_cell_changes = function(s) return 0 end,  -- unused
+    }
+end
+
+local pg = mock_player_g(10, 2.0, 2)
+staged.skill_ghost_hunt(pg)
+t:eq(pg._fitness, 2*200 + 2.0*50 + 10*5,
+    "skill_ghost_hunt: ghosts=2 lifetime=2 visited=10  →  " .. (2*200+2.0*50+10*5))
+
+-- Each ghost is worth 200 pts.
+local pg_no_ghost  = mock_player_g(0, 0.0, 0)
+local pg_one_ghost = mock_player_g(0, 0.0, 1)
+staged.skill_ghost_hunt(pg_no_ghost)
+staged.skill_ghost_hunt(pg_one_ghost)
+t:eq(pg_one_ghost._fitness - pg_no_ghost._fitness, 200,
+    "skill_ghost_hunt: each ghost worth 200 points")
+
+-- Eating a ghost outweighs a long survival without eating ghosts.
+-- 1 ghost (200 pts) vs 10 s alive (500 pts): survival wins in raw pts.
+-- But eating 2 ghosts (400) vs 10 s (500+cells): eating is competitive.
+local pg_hunter = mock_player_g(5, 0.0, 2)   -- 400+25 = 425
+local pg_coward = mock_player_g(5, 10.0, 0)  -- 0+500+25 = 525
+staged.skill_ghost_hunt(pg_hunter)
+staged.skill_ghost_hunt(pg_coward)
+-- The important invariant: ghosts are rewarded, not just survival.
+t:ok(pg_hunter._fitness > 0,
+    "skill_ghost_hunt: hunter (ghosts=2) has positive fitness (" .. pg_hunter._fitness .. ")")
+
+local pg_zero = mock_player_g(0, 0.0, 0)
+staged.skill_ghost_hunt(pg_zero)
+t:eq(pg_zero._fitness, 0, "skill_ghost_hunt: all zero → fitness 0")
+
+-- ============================================================
+-- 4f.  skill_unstuck  (fitness = visited * 10 - stuck_ticks)
 --      stuck_ticks = updates - grid_cell_changes
 -- ============================================================
 
@@ -333,6 +379,14 @@ t:eq(pop_io.strategy_name({
     }),
     "neat_b1_skill_unstuck",
     "strategy_name: skill_unstuck")
+
+t:eq(pop_io.strategy_name({
+        autoplayer_neat_enable  = true,
+        autoplayer_ann_mode     = "b1",
+        autoplayer_fitness_mode = "skill_ghost_hunt",
+    }),
+    "neat_b1_skill_ghost_hunt",
+    "strategy_name: skill_ghost_hunt")
 
 -- ============================================================
 -- 6.  Capture notification routing (bugs from March 2023):

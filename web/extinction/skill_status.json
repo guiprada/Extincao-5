@@ -1,6 +1,6 @@
 {
   "_docs": {
-    "mode": "'skill' while any gap >= gap_threshold; 'full_arena' when all gaps < gap_threshold",
+    "mode": "'skill' while any gap >= gap_threshold; 'full_arena' when all 5 gaps < gap_threshold",
     "gap": "0 = matches specialist, 1 = much worse; switch to full_arena when all < 0.30",
     "best_fitness": "best eval_fitness seen for this skill so far",
     "rounds_trained": "number of skill training rounds completed"
@@ -33,6 +33,13 @@
     },
     "skill_ghost_evasion": {
       "specialist_id": "baseline_pill_ghost",
+      "gap": null,
+      "best_fitness": null,
+      "rounds_trained": 0
+    },
+    "skill_ghost_hunt": {
+      "specialist_id": "baseline_pill_ghost",
+      "target": "fitness >= 200 (>= 1 ghost eaten per life)",
       "gap": null,
       "best_fitness": null,
       "rounds_trained": 0

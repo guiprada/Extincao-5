@@ -222,6 +222,75 @@ staged.stage3_full(r_zero)
 t:eq(r_zero._fitness, 0, "stage3: all zero inputs → fitness 0")
 
 -- ============================================================
+-- 4d.  skill_pill_search  (fitness = pills * 50 + visited * 5)
+-- ============================================================
+
+local pp = mock_player(10, 0, 0.0, 2)
+staged.skill_pill_search(pp)
+t:eq(pp._fitness, 2 * 50 + 10 * 5,
+    "skill_pill_search: pills=2 visited=10  →  " .. (2*50+10*5))
+
+local pp_no_pill  = mock_player(0, 0, 0.0, 0)
+local pp_one_pill = mock_player(0, 0, 0.0, 1)
+staged.skill_pill_search(pp_no_pill)
+staged.skill_pill_search(pp_one_pill)
+t:eq(pp_one_pill._fitness - pp_no_pill._fitness, 50,
+    "skill_pill_search: each pill worth 50 points (visited held constant at 0)")
+
+-- 1 pill (50 pts) = 10 explored cells (5×10=50 pts).
+local pp_nine  = mock_player(9,  0, 0.0, 0)
+local pp_eat   = mock_player(0,  0, 0.0, 1)
+staged.skill_pill_search(pp_nine)
+staged.skill_pill_search(pp_eat)
+t:ok(pp_eat._fitness > pp_nine._fitness,
+    "skill_pill_search: 1 pill (" .. pp_eat._fitness ..
+    ") beats 9 explored cells (" .. pp_nine._fitness .. ")")
+
+local pp_zero = mock_player(0, 0, 0.0, 0)
+staged.skill_pill_search(pp_zero)
+t:eq(pp_zero._fitness, 0, "skill_pill_search: all zero → fitness 0")
+
+-- ============================================================
+-- 4e.  skill_unstuck  (fitness = visited * 10 - stuck_ticks)
+--      stuck_ticks = updates - grid_cell_changes
+-- ============================================================
+
+local function mock_player_u(visited, changes, updates)
+    return {
+        _fitness            = 0,
+        _visited_count      = visited  or 0,
+        _grid_cell_changes  = changes  or 0,
+        _update_count       = updates  or 0,
+        get_visited_count     = function(s) return s._visited_count end,
+        get_grid_cell_changes = function(s) return s._grid_cell_changes end,
+        get_update_count      = function(s) return s._update_count end,
+    }
+end
+
+-- Always-moving agent (every tick is a cell change): stuck_ticks = 0.
+local pu_moving = mock_player_u(50, 1000, 1000)
+staged.skill_unstuck(pu_moving)
+t:eq(pu_moving._fitness, 50 * 10 - 0,
+    "skill_unstuck: always-moving agent (stuck=0)  →  " .. (50*10))
+
+-- Completely stuck agent: all updates are in same cell; visited stays 1.
+local pu_stuck = mock_player_u(1, 0, 1000)
+staged.skill_unstuck(pu_stuck)
+t:eq(pu_stuck._fitness, 1 * 10 - 1000,
+    "skill_unstuck: completely stuck agent  →  " .. (1*10-1000))
+
+-- Moving agent beats stuck agent.
+staged.skill_unstuck(pu_moving)  -- already set above, refetch
+t:ok(pu_moving._fitness > pu_stuck._fitness,
+    "skill_unstuck: moving (" .. pu_moving._fitness ..
+    ") > stuck (" .. pu_stuck._fitness .. ")")
+
+-- Zero inputs.
+local pu_zero = mock_player_u(0, 0, 0)
+staged.skill_unstuck(pu_zero)
+t:eq(pu_zero._fitness, 0, "skill_unstuck: all zero → fitness 0")
+
+-- ============================================================
 -- 5.  strategy_name for the three staged modes
 -- ============================================================
 
@@ -248,6 +317,22 @@ t:eq(pop_io.strategy_name({
     }),
     "neat_b1_stage3_full",
     "strategy_name: stage3_full")
+
+t:eq(pop_io.strategy_name({
+        autoplayer_neat_enable  = true,
+        autoplayer_ann_mode     = "b1",
+        autoplayer_fitness_mode = "skill_pill_search",
+    }),
+    "neat_b1_skill_pill_search",
+    "strategy_name: skill_pill_search")
+
+t:eq(pop_io.strategy_name({
+        autoplayer_neat_enable  = true,
+        autoplayer_ann_mode     = "b1",
+        autoplayer_fitness_mode = "skill_unstuck",
+    }),
+    "neat_b1_skill_unstuck",
+    "strategy_name: skill_unstuck")
 
 -- ============================================================
 -- 6.  Capture notification routing (bugs from March 2023):

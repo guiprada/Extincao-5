@@ -32,4 +32,20 @@ function staged.stage3_full(self)
 		+ self._pills_caught * 50
 end
 
+-- Skill: pill search — no ghosts, 2 pills.
+-- Primary incentive is pill collection; exploration is secondary.
+-- Compared against the baseline_pill specialist.
+function staged.skill_pill_search(self)
+	self._fitness = self._pills_caught * 50 + self:get_visited_count() * 5
+end
+
+-- Skill: unstuck — no ghosts, no pills.
+-- Rewards constant motion: penalise every tick spent in the same cell.
+-- stuck_ticks = updates - grid_cell_changes.
+-- Compared against the baseline specialist (which has max_stuck_s ≈ 0.19 s).
+function staged.skill_unstuck(self)
+	local stuck_ticks = self:get_update_count() - self:get_grid_cell_changes()
+	self._fitness = self:get_visited_count() * 10 - stuck_ticks
+end
+
 return staged

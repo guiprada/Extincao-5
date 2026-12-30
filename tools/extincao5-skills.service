@@ -1,0 +1,72 @@
+# tools/extincao5-skills.service
+#
+# Systemd user service for the autonomous skill-based NEAT training loop on
+# Extincao-5-local.  After each loop iteration the service automatically
+# selects the next skill, trains it, and restarts on crash.
+#
+# This service is SEPARATE from extincao5-train.service (the fixed 3-stage
+# loop).  Run at most one of the two at the same time.
+#
+# Installation (run once as root or via sudo):
+#
+#   # 1. Edit User= and WorkingDirectory= below to match the machine.
+#   #    Replace CHANGE_ME with the user who owns the project directory.
+#
+#   # 2. Copy the unit file into place, reload systemd, and enable it:
+#   sudo cp tools/extincao5-skills.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable extincao5-skills.service
+#   sudo systemctl start  extincao5-skills.service
+#
+#   # 3. Check it is running:
+#   systemctl status extincao5-skills.service
+#   journalctl -fu extincao5-skills.service
+#
+#   # 4. Stop training temporarily:
+#   sudo systemctl stop extincao5-skills.service
+#
+#   # 5. Watch progress (the page reads this file):
+#   cat web/extinction/skill_status.json
+#
+# Ranking publication:
+#   After each training round the loop writes intermediate genomes to
+#   training/skills/<skill>/best/ and updates web/extinction/skill_status.json.
+#   To publish a genome to the ranking on the page (from Extincao-5-local):
+#     1. luajit tools/eval_top.lua training/skills/<skill>/best_pop.lua \
+#            1 500 /tmp/eval_out --conf-file tools/train_b1.conf \
+#            --conf-file tools/train_<skill>.conf
+#     2. cp /tmp/eval_out/genome.json champions/<id>/genome.json
+#     3. Edit web/extinction/champions/ranking.json to add or update the entry.
+#     4. Push to git on branch claude/cleanup-branch-issues-hTIeY.
+#
+# Memory policy: same as extincao5-train.service (512 M hard cap, no swap).
+
+[Unit]
+Description=Extincao-5 skill-based autonomous NEAT training loop
+After=network.target
+
+[Service]
+Type=simple
+
+# ---- CHANGE THESE ----
+User=CHANGE_ME
+WorkingDirectory=/home/CHANGE_ME/Extincao-5
+
+ExecStart=/bin/bash tools/train_skills.sh
+
+RestartSec=60
+Restart=always
+
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+
+MemoryMax=512M
+MemorySwapMax=0
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

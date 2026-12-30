@@ -81,9 +81,11 @@ end
 -- Staged curriculum training modes (used by train_staged.sh).
 -- Implementations live in entities/staged_fitness_modes.lua so the
 -- unit tests can require that file directly and test the real code.
-fitness_modes.stage1_movement = staged_fitness.stage1_movement
-fitness_modes.stage2_evasion  = staged_fitness.stage2_evasion
-fitness_modes.stage3_full     = staged_fitness.stage3_full
+fitness_modes.stage1_movement  = staged_fitness.stage1_movement
+fitness_modes.stage2_evasion   = staged_fitness.stage2_evasion
+fitness_modes.stage3_full      = staged_fitness.stage3_full
+fitness_modes.skill_pill_search = staged_fitness.skill_pill_search
+fitness_modes.skill_unstuck    = staged_fitness.skill_unstuck
 
 -------------------------------------------------------------------------------
 function AutoPlayer_NEAT.init(search_path_length, mutate_chance, mutate_percentage, add_neuron_chance, add_link_chance, loopback_chance, ann_layers, ann_mode, crossover, fitness_mode, autoplayer_neat_speciate, neat_initial_links, neat_fully_connected, negative_weight_and_activation_initialization, autoplayer_neat_add_neuron_with_unit_activation, start_idle, start_on_center, max_steps_per_life)

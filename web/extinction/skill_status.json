@@ -1,0 +1,41 @@
+{
+  "_docs": {
+    "mode": "'skill' while any gap >= gap_threshold; 'full_arena' when all gaps < gap_threshold",
+    "gap": "0 = matches specialist, 1 = much worse; switch to full_arena when all < 0.30",
+    "best_fitness": "best eval_fitness seen for this skill so far",
+    "rounds_trained": "number of skill training rounds completed"
+  },
+  "schema_version": 1,
+  "updated_at": null,
+  "seed": null,
+  "mode": null,
+  "current_skill": null,
+  "gap_threshold": 0.30,
+  "skills": {
+    "skill_movement": {
+      "specialist_id": "baseline",
+      "gap": null,
+      "best_fitness": null,
+      "rounds_trained": 0
+    },
+    "skill_unstuck": {
+      "specialist_id": null,
+      "target": "stuck_ratio < 0.1",
+      "gap": null,
+      "best_fitness": null,
+      "rounds_trained": 0
+    },
+    "skill_pill_search": {
+      "specialist_id": "baseline_pill",
+      "gap": null,
+      "best_fitness": null,
+      "rounds_trained": 0
+    },
+    "skill_ghost_evasion": {
+      "specialist_id": "baseline_pill_ghost",
+      "gap": null,
+      "best_fitness": null,
+      "rounds_trained": 0
+    }
+  }
+}

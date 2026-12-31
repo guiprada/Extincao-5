@@ -126,6 +126,7 @@ COMPARE_LAST_NEW_MEAN="0"   # written by compare_populations, read by callers
 COMPARE_BEST_GENOME=""      # path to chosen genome.json; set by compare_populations on success
 # File used to pass genome path out of _eval_rank subshell ($() cannot set globals).
 COMPARE_EVAL_GENOME_FILE="/tmp/extincao5_ceg_${$}.txt"
+trap 'rm -f "$COMPARE_EVAL_GENOME_FILE" 2>/dev/null' EXIT
 
 # Fix 1: Optional genome.json to bootstrap each skill's best/ directory from.
 # When set and best/ doesn't exist, genome_to_pop.lua converts it to a minimal
@@ -156,6 +157,10 @@ RUNS_SEED_MAX="${RUNS_SEED_MAX:-999999}"
 # so concurrent islands never create the same eval dir. Output is deleted
 # immediately after use to prevent disk accumulation (timestamp-dir leak).
 EVAL_SEED="${EVAL_SEED:-950000}"
+# EVAL_SEEDS: list of seeds for multi-seed gap measurement (eval_skill).
+# Defaults to single EVAL_SEED in standalone mode; island workers override
+# this to their per-island COMPARE_SEEDS for 10-seed averaging.
+EVAL_SEEDS="${EVAL_SEEDS:-$EVAL_SEED}"
 
 mkdir -p "$SKILLS_DIR" "$(dirname "$STATE_FILE")" "$(dirname "$RANKING")"
 mkdir -p "${SKILLS_DIR}/full_arena"
@@ -611,24 +616,45 @@ eval_skill() {
     local best_dir="${SKILLS_DIR}/${skill}/best"
     [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] || return 0
 
-    local confs tmp_dir log best_line _es_runs_sub
+    local confs _es_runs_sub
     confs=$(skill_conf "$skill")
     _es_runs_sub=$(skill_runs_dir "$skill")
-    tmp_dir=$(mktemp -d "${SKILLS_DIR}/${skill}/eval_XXXXXX")
-    log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
-              "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES" "$tmp_dir" --seed "$EVAL_SEED" $confs 2>&1) || true
-    rm -rf "$tmp_dir"
-    rm -rf "${RUNS_BASE}/${_es_runs_sub}/${EVAL_SEED}" 2>/dev/null || true
 
-    best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
-    [ -n "$best_line" ] || return 0
+    # Average metrics across all EVAL_SEEDS (10 seeds in island mode, 1 in
+    # standalone mode) so a single unlucky seed cannot distort the gap.
+    local seeds_arr=($EVAL_SEEDS)
+    local sum_fitness=0 sum_cells=0 sum_lifetime=0 sum_pills=0 sum_ghosts=0
+    local valid=0 sv fn fc fl fp fg tmp_dir log best_line
+
+    for sv in "${seeds_arr[@]}"; do
+        tmp_dir=$(mktemp -d "${SKILLS_DIR}/${skill}/eval_XXXXXX")
+        log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
+                  "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES" "$tmp_dir" --seed "$sv" $confs 2>&1) || true
+        rm -rf "$tmp_dir"
+        rm -rf "${RUNS_BASE}/${_es_runs_sub}/${sv}" 2>/dev/null || true
+        best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
+        [ -n "$best_line" ] || continue
+        valid=$(( valid + 1 ))
+        fn=$(parse_metric "$best_line" "eval_fitness")
+        fc=$(parse_metric "$best_line" "cells_per_life")
+        fl=$(parse_metric "$best_line" "avg_lifetime_s")
+        fp=$(parse_metric "$best_line" "pills_per_life")
+        fg=$(parse_metric "$best_line" "ghosts_per_life")
+        sum_fitness=$(awk "BEGIN { printf \"%.4f\", $sum_fitness + ${fn:-0} }")
+        sum_cells=$(awk "BEGIN { printf \"%.4f\", $sum_cells + ${fc:-0} }")
+        sum_lifetime=$(awk "BEGIN { printf \"%.4f\", $sum_lifetime + ${fl:-0} }")
+        sum_pills=$(awk "BEGIN { printf \"%.4f\", $sum_pills + ${fp:-0} }")
+        sum_ghosts=$(awk "BEGIN { printf \"%.4f\", $sum_ghosts + ${fg:-0} }")
+    done
+
+    [ "$valid" -eq 0 ] && return 0
 
     local fitness cells lifetime pills ghosts gap
-    fitness=$(parse_metric "$best_line" "eval_fitness")
-    cells=$(parse_metric "$best_line" "cells_per_life")
-    lifetime=$(parse_metric "$best_line" "avg_lifetime_s")
-    pills=$(parse_metric "$best_line" "pills_per_life")
-    ghosts=$(parse_metric "$best_line" "ghosts_per_life")
+    fitness=$(awk "BEGIN { printf \"%.4f\", $sum_fitness / $valid }")
+    cells=$(awk "BEGIN { printf \"%.4f\", $sum_cells / $valid }")
+    lifetime=$(awk "BEGIN { printf \"%.4f\", $sum_lifetime / $valid }")
+    pills=$(awk "BEGIN { printf \"%.4f\", $sum_pills / $valid }")
+    ghosts=$(awk "BEGIN { printf \"%.4f\", $sum_ghosts / $valid }")
 
     # Gaps use direct per-life metrics so proxies from fitness cannot fake them.
     case "$skill" in
@@ -659,7 +685,7 @@ eval_skill() {
 
     echo "[train_skills] eval ${skill}  eval_fitness=${fitness}" \
          " cells=${cells} lifetime=${lifetime} pills=${pills} ghosts=${ghosts}" \
-         " gap=${gap}"
+         " gap=${gap} (seeds=${valid})"
     set_gap "$skill" "$gap"
     # Update displayed best_fitness to the current measurement (accurate display).
     set_best "$skill" "${fitness:-0}"
@@ -732,6 +758,9 @@ train_skill() {
             rm -rf "$first_tmp"
             safe_update_best "$skill" "$run_out_dir"
         fi
+        # Increment save counter so on_after_skill_round detects this improvement.
+        _scount=$(( $(cat "${SKILLS_DIR}/${skill}/saved_count.txt" 2>/dev/null || echo 0) + 1 ))
+        echo "$_scount" > "${SKILLS_DIR}/${skill}/saved_count.txt"
         set_best "$skill" "${new_est:-0}"
         TRAIN_IMPROVED=true
     elif compare_populations \
@@ -746,6 +775,9 @@ train_skill() {
         rm -f "$COMPARE_BEST_GENOME"; COMPARE_BEST_GENOME=""
         safe_update_best "$skill" "$newbest_tmp"
         rm -rf "$newbest_tmp"
+        # Increment save counter so on_after_skill_round detects this improvement.
+        _scount=$(( $(cat "${SKILLS_DIR}/${skill}/saved_count.txt" 2>/dev/null || echo 0) + 1 ))
+        echo "$_scount" > "${SKILLS_DIR}/${skill}/saved_count.txt"
         set_best "$skill" "$COMPARE_LAST_NEW_MEAN"
         echo "[train_skills] $(stamp)  ${skill}: best updated  ${COMPARE_LAST_NEW_MEAN}"
         TRAIN_IMPROVED=true
@@ -856,7 +888,7 @@ publish_best() {
     # skipped when empty (default single-script mode) or no site champion yet.
     if [ -n "${PRE_SCREEN_SEEDS:-}" ] && [ -f "web/extinction/champion/genome.json" ]; then
         if ! is_better_than_site_champion "${best_dir}/population.lua" "$skill" \
-               "$PRE_SCREEN_SEEDS" "$COMPARE_MARGIN" "$COMPARE_SEEDS_LIVES"; then
+               "$PRE_SCREEN_SEEDS" "0" "$COMPARE_SEEDS_LIVES"; then
             echo "[train_skills] $(stamp)  pre-screen: candidate not better than champion — skipping publish for ${skill}"
             return 0
         fi

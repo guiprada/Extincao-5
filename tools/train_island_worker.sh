@@ -29,23 +29,30 @@ export EVAL_SEED=$(( 950000 + ISLAND_ID ))
 # Per-island comparison seeds (10 seeds, evenly spaced within island's training
 # range). Different from gate seeds (999001–999100) and from other islands'
 # seeds, so compare_populations never creates runs/ dirs outside own range.
+# Guards allow test harnesses to set COMPARE_SEEDS="11111 22222" before sourcing
+# and have it respected (bug fix: island worker was unconditionally overwriting).
 _seed_range=$(( RUNS_SEED_MAX - RUNS_SEED_MIN + 1 ))
-_seed_step=$(( _seed_range / 11 ))
-_seed_base=$(( RUNS_SEED_MIN + _seed_step ))
-export COMPARE_SEEDS=""
-for _si in 1 2 3 4 5 6 7 8 9 10; do
-    export COMPARE_SEEDS="${COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * _seed_step )) "
-done
-COMPARE_SEEDS="${COMPARE_SEEDS% }"
+if [ -z "${COMPARE_SEEDS:-}" ]; then
+    _seed_step=$(( _seed_range / 11 ))
+    export COMPARE_SEEDS=""
+    for _si in 1 2 3 4 5 6 7 8 9 10; do
+        export COMPARE_SEEDS="${COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * _seed_step )) "
+    done
+    COMPARE_SEEDS="${COMPARE_SEEDS% }"
+fi
 # 100 seeds for full-arena comparison, evenly spaced in island's range.
-export FULL_COMPARE_SEEDS=""
-for _si in $(seq 1 100); do
-    export FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * (_seed_range / 101) )) "
-done
-FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS% }"
+if [ -z "${FULL_COMPARE_SEEDS:-}" ]; then
+    export FULL_COMPARE_SEEDS=""
+    for _si in $(seq 1 100); do
+        export FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * (_seed_range / 101) )) "
+    done
+    FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS% }"
+fi
+# EVAL_SEEDS for multi-seed gap measurement: use per-island comparison seeds.
+export EVAL_SEEDS="${EVAL_SEEDS:-$COMPARE_SEEDS}"
 # Pre-screen seeds: same as comparison seeds (quick 10-seed check before lock).
-export PRE_SCREEN_SEEDS="$COMPARE_SEEDS"
-unset _seed_range _seed_step _seed_base _si
+export PRE_SCREEN_SEEDS="${PRE_SCREEN_SEEDS:-$COMPARE_SEEDS}"
+unset _seed_range _si
 
 # Stagnation state: full-arena rounds without improvement.
 STAGNATION_BEST_FILE="${SKILLS_DIR}/full_arena/stagnation_best.txt"
@@ -104,29 +111,33 @@ on_after_skill_round() {
     local skill="${1:-}"
     [ -n "$skill" ] || return 0
 
-    local prev_best cur_best
-    cur_best=$(get_best "$skill")
+    # Use saved_count (incremented only when best/ is actually replaced) rather
+    # than the measured score, which varies due to randomness and would falsely
+    # reset the stagnation counter when the genome improves but no save occurs.
+    local cur_count
+    cur_count=$(cat "${SKILLS_DIR}/${skill}/saved_count.txt" 2>/dev/null || echo 0)
+
     local sf; sf=$(_skill_stagnation_file "$skill")
-    # Format on disk: "count:score"
+    # Format on disk: "stagnation_count:last_seen_saved_count"
     if [ -f "$sf" ]; then
         local rec; rec=$(cat "$sf")
-        local prev_count; prev_count="${rec%%:*}"
-        local prev_score; prev_score="${rec##*:}"
-        if float_gt "$cur_best" "$prev_score"; then
-            # Improvement: reset counter.
-            echo "0:${cur_best}" > "$sf"
-            prev_count=0
+        local stag_count; stag_count="${rec%%:*}"
+        local prev_saved; prev_saved="${rec##*:}"
+        if [ "$cur_count" != "$prev_saved" ]; then
+            # saved_count changed: an actual save happened — reset stagnation.
+            echo "0:${cur_count}" > "$sf"
+            echo "[island ${ISLAND_ID}] skill_stagnation[${skill}] reset (saved ${prev_saved}→${cur_count})"
         else
-            prev_count=$(( prev_count + 1 ))
-            echo "${prev_count}:${prev_score}" > "$sf"
-        fi
-        echo "[island ${ISLAND_ID}] skill_stagnation[${skill}]=${prev_count}"
-        if [ "$prev_count" -ge 15 ]; then
-            echo "[island ${ISLAND_ID}] $(stamp)  skill ${skill} stagnant for ${prev_count} rounds — resetting island"
-            reset_island
+            stag_count=$(( stag_count + 1 ))
+            echo "${stag_count}:${cur_count}" > "$sf"
+            echo "[island ${ISLAND_ID}] skill_stagnation[${skill}]=${stag_count}"
+            if [ "$stag_count" -ge 15 ]; then
+                echo "[island ${ISLAND_ID}] $(stamp)  skill ${skill} stagnant for ${stag_count} rounds — resetting island"
+                reset_island
+            fi
         fi
     else
-        echo "0:${cur_best}" > "$sf"
+        echo "0:${cur_count}" > "$sf"
     fi
 }
 

@@ -323,51 +323,99 @@ else
     fail "pubgate: could not build test population (result='${PUBGATE_RESULT}')"
 fi
 
-# ─── New: compare_populations must accept clearly better genome ──────────────
-# This test verifies that _eval_rank correctly passes the genome path out of
-# the $() subshell via COMPARE_EVAL_GENOME_FILE.  With margin=-1.0 any genome
-# that scores > 0 beats the bar (required = mean_a * 0 = 0).
-# If COMPARE_EVAL_GENOME_FILE is broken, best_genome_b="" → "no valid candidates"
-# → returns 1 → this test FAILs — it would have caught the original bug.
+# ─── New: genome selection — champion must win over weak in a mixed population ─
+# This catches 5 compare_populations bugs that a 1-genome test cannot:
+#   Bug A "choose worst":     outer loop picks lowest-scoring candidate → no
+#                             candidate ever beats initial best_b=-1 → returns 1.
+#   Bug B "always keep first":keeps rank-1 (weak) even when rank-2 (champion)
+#                             scores higher → weak ≈ pop_a → 7% bar not met.
+#   Bug C "never accept":     margin check always false → returns 1.
+#   Bug D "don't save":       COMPARE_BEST_GENOME empty → test FAILs link count.
+#   Bug E "lost path":        COMPARE_EVAL_GENOME_FILE broken → no candidates.
+#
+# pop_a = weak genome (0 links, low score).
+# pop_b = mixed population: weak at rank 1 (stored=9999), champion at rank 2
+#         (stored=0).  Correct code evaluates both, picks champion by actual
+#         score, verifies it beats weak + 7%, and stores its path.
 echo ""
-echo "── genome selection acceptance test ──"
-ACCEPT_DIR="$TMP/accept"
-mkdir -p "${ACCEPT_DIR}/skill_ghost_evasion"
-ACCEPT_POP="$TMP/acpop"; mkdir -p "$ACCEPT_POP"
-ACCEPT_RESULT="skip"
-if luajit tools/genome_to_pop.lua \
-      web/extinction/champions/b1_stage2_evasion_from_s22/genome.json \
-      "$ACCEPT_POP" 1.0 >/dev/null 2>&1; then
-    ACCEPT_RESULT=$(
-        SKILLS_DIR="$ACCEPT_DIR" \
-        STATE_FILE="$TMP/ac_state.json" \
-        SEED_FILE="$TMP/ac_seed.txt" \
+echo "── genome selection test (weak vs champion, margin=7%) ──"
+SELECTION_DIR="$TMP/selection"
+mkdir -p "${SELECTION_DIR}/skill_ghost_evasion"
+
+# Minimal weak genome: 12 inputs + 1 output, zero links → no behaviour.
+WEAK_GENOME="$TMP/weak_genome.json"
+cat > "$WEAK_GENOME" << 'WEAKEOF'
+{"hidden_layers_activation_function_name":"tanh","neurons":[
+{"activation_function_name":"identity","activation_response":1.0,"id":1,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.0},
+{"activation_function_name":"identity","activation_response":1.0,"id":2,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.1},
+{"activation_function_name":"identity","activation_response":1.0,"id":3,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.2},
+{"activation_function_name":"identity","activation_response":1.0,"id":4,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.3},
+{"activation_function_name":"identity","activation_response":1.0,"id":5,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.4},
+{"activation_function_name":"identity","activation_response":1.0,"id":6,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.5},
+{"activation_function_name":"identity","activation_response":1.0,"id":7,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.6},
+{"activation_function_name":"identity","activation_response":1.0,"id":8,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.7},
+{"activation_function_name":"identity","activation_response":1.0,"id":9,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.8},
+{"activation_function_name":"identity","activation_response":1.0,"id":10,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":0.9},
+{"activation_function_name":"identity","activation_response":1.0,"id":11,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":1.0},
+{"activation_function_name":"identity","activation_response":1.0,"id":12,"loopback":false,"neuron_type":"input","recurrent":false,"x":0.0,"y":1.1},
+{"activation_function_name":"binary_step","activation_response":1.0,"id":13,"loopback":false,"neuron_type":"output","recurrent":false,"x":1.0,"y":0.5}
+],"links":[]}
+WEAKEOF
+
+WEAK_POP="$TMP/weak_pop"
+MIXED_POP="$TMP/mixed_pop"
+SELECTION_RESULT="skip"
+
+if luajit tools/genome_to_pop.lua "$WEAK_GENOME" "$WEAK_POP" "0.0" >/dev/null 2>&1 && \
+   luajit tools/test_make_mixed_pop.lua \
+       "$WEAK_GENOME" \
+       "web/extinction/champions/b1_stage2_evasion_from_s22/genome.json" \
+       "$MIXED_POP" >/dev/null 2>&1; then
+
+    SELECTION_OUTPUT=$(
+        SKILLS_DIR="$SELECTION_DIR" \
+        STATE_FILE="$TMP/sel_state.json" \
+        SEED_FILE="$TMP/sel_seed.txt" \
         COMPARE_SEEDS="31415" \
-        COMPARE_SEEDS_LIVES=5 \
-        COMPARE_TOP_N=1 \
+        COMPARE_SEEDS_LIVES=3 \
+        COMPARE_TOP_N=5 \
         NO_PUBLISH=1 \
         bash -c '
             source tools/train_skills.sh >/dev/null 2>&1
             if compare_populations \
-                   "'"$ACCEPT_POP"'/population.lua" \
-                   "'"$ACCEPT_POP"'/population.lua" \
-                   "skill_ghost_evasion" "31415" "-1.0" >/dev/null 2>&1; then
-                echo "PASS"
+                   "'"$WEAK_POP"'/population.lua" \
+                   "'"$MIXED_POP"'/population.lua" \
+                   "skill_ghost_evasion" "31415" "0.07" >/dev/null 2>&1; then
+                echo "PASS:${COMPARE_BEST_GENOME}"
             else
-                echo "FAIL"
+                echo "FAIL:"
             fi
         '
-    ) || ACCEPT_RESULT="skip"
-fi
-if [ "$ACCEPT_RESULT" = "PASS" ]; then
-    ok "acceptance: compare_populations returns 0 when margin=-1.0 (genome path extracted correctly)"
-elif [ "$ACCEPT_RESULT" = "FAIL" ]; then
-    fail "acceptance: compare_populations returned 1 with margin=-1.0 — genome path lost (COMPARE_EVAL_GENOME_FILE broken)"
+    ) || SELECTION_OUTPUT="FAIL:"
+
+    SELECTION_STATUS="${SELECTION_OUTPUT%%:*}"
+    SELECTION_GENOME="${SELECTION_OUTPUT#*:}"
+
+    if [ "$SELECTION_STATUS" = "PASS" ] && \
+       [ -n "$SELECTION_GENOME" ] && [ -f "$SELECTION_GENOME" ]; then
+        n_links=$(python3 -c \
+            "import json; g=json.load(open('$SELECTION_GENOME')); print(len(g.get('links',[])))" \
+            2>/dev/null || echo 0)
+        if [ "${n_links:-0}" -gt 0 ]; then
+            ok "selection: champion selected from mixed pop (${n_links} links, margin=7%)"
+        else
+            fail "selection: weak genome selected (0 links) — Bug B/D still present"
+        fi
+    elif [ "$SELECTION_STATUS" = "FAIL" ]; then
+        fail "selection: compare_populations returned 1 — Bug A/B/C/E still present"
+    else
+        fail "selection: COMPARE_BEST_GENOME path missing — Bug D still present"
+    fi
 else
-    fail "acceptance: could not build test population (result='${ACCEPT_RESULT}')"
+    fail "selection: could not build test populations"
 fi
 
-# Clean up acceptance test runs/ artefacts.
+# Clean up selection test runs/ artefacts.
 rm -rf \
     "runs/neat_b1_stage2_evasion/31415" \
     "runs/neat_b1_stage2_evasion/950000" \

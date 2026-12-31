@@ -24,6 +24,11 @@ fail() { FAIL=$(( FAIL+1 )); echo "FAIL  $1" >&2; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# Mirror train_skills.sh: prefer system luajit, fall back to ./lua/luajit.
+if ! command -v luajit &>/dev/null && [ -x "lua/luajit" ]; then
+    export PATH="$(pwd)/lua:$PATH"
+fi
+
 # ─── Helpers (mirror the actual functions from train_skills.sh) ───────────
 # These are LOCAL copies for unit-testing the helper logic only.
 # Bug 2 mapping is also checked against the script itself (smoke test).
@@ -233,6 +238,90 @@ rm -rf \
     "runs/neat_b1_stage2_evasion/${SMOKE_SEED}" \
     "runs/neat_b1_skill_ghost_hunt/${SMOKE_SEED}" \
     2>/dev/null || true
+
+# ─── New: compare_populations must not declare same genome an improvement ──
+# This catches Bug 1: compare_populations picking best-of-N per seed inflated
+# pop_b's score, allowing the champion genome to "beat" itself.
+# With per-candidate mean comparison, same pop for A and B → no improvement.
+echo ""
+echo "── identity comparison test ──"
+IDENTITY_DIR="$TMP/identity"
+mkdir -p "${IDENTITY_DIR}/skill_ghost_evasion"
+IDENTITY_POP="$TMP/idpop"; mkdir -p "$IDENTITY_POP"
+IDENTITY_RESULT="skip"
+if luajit tools/genome_to_pop.lua \
+      web/extinction/champions/b1_stage2_evasion_from_s22/genome.json \
+      "$IDENTITY_POP" 1.0 >/dev/null 2>&1; then
+    IDENTITY_RESULT=$(
+        SKILLS_DIR="$IDENTITY_DIR" \
+        STATE_FILE="$TMP/id_state.json" \
+        SEED_FILE="$TMP/id_seed.txt" \
+        COMPARE_SEEDS="31415" \
+        COMPARE_SEEDS_LIVES=5 \
+        COMPARE_MARGIN="0.07" \
+        COMPARE_TOP_N=1 \
+        NO_PUBLISH=1 \
+        bash -c '
+            source tools/train_skills.sh >/dev/null 2>&1
+            if compare_populations \
+                   "'"$IDENTITY_POP"'/population.lua" \
+                   "'"$IDENTITY_POP"'/population.lua" \
+                   "skill_ghost_evasion" "31415" "0.07" >/dev/null 2>&1; then
+                echo "FAIL"
+            else
+                echo "PASS"
+            fi
+        '
+    ) || IDENTITY_RESULT="skip"
+fi
+if [ "$IDENTITY_RESULT" = "PASS" ]; then
+    ok "identity: compare_populations returns non-zero for same genome (no self-improvement)"
+elif [ "$IDENTITY_RESULT" = "FAIL" ]; then
+    fail "identity: compare_populations returned 0 for same genome — Bug 1 still present"
+else
+    fail "identity: could not build test population (result='${IDENTITY_RESULT}')"
+fi
+
+# ─── New: publish gate must reject genome that cannot beat site champion ───
+# This catches Bug 3: without a matching ranking entry the gate published
+# unconditionally.  With is_better_than_site_champion the gate compares
+# against the actual site champion file on fixed seeds with margin 7%.
+# Using the same genome as the site champion → cannot improve by 7% → reject.
+echo ""
+echo "── publish gate test ──"
+PUBGATE_DIR="$TMP/pubgate"
+mkdir -p "${PUBGATE_DIR}/full_arena"
+PUBGATE_POP="$TMP/pgpop"; mkdir -p "$PUBGATE_POP"
+PUBGATE_RESULT="skip"
+if luajit tools/genome_to_pop.lua \
+      web/extinction/champions/b1_stage2_evasion_from_s22/genome.json \
+      "$PUBGATE_POP" 1.0 >/dev/null 2>&1; then
+    PUBGATE_RESULT=$(
+        SKILLS_DIR="$PUBGATE_DIR" \
+        STATE_FILE="$TMP/pg_state.json" \
+        SEED_FILE="$TMP/pg_seed.txt" \
+        COMPARE_SEEDS="31415" \
+        COMPARE_SEEDS_LIVES=5 \
+        COMPARE_MARGIN="0.07" \
+        NO_PUBLISH=1 \
+        bash -c '
+            source tools/train_skills.sh >/dev/null 2>&1
+            if ! is_better_than_site_champion \
+                   "'"$PUBGATE_POP"'/population.lua" "full_arena" >/dev/null 2>&1; then
+                echo "PASS"
+            else
+                echo "FAIL"
+            fi
+        '
+    ) || PUBGATE_RESULT="skip"
+fi
+if [ "$PUBGATE_RESULT" = "PASS" ]; then
+    ok "pubgate: is_better_than_site_champion rejects same-as-champion genome"
+elif [ "$PUBGATE_RESULT" = "FAIL" ]; then
+    fail "pubgate: is_better_than_site_champion accepted same-as-champion — Bug 3 still present"
+else
+    fail "pubgate: could not build test population (result='${PUBGATE_RESULT}')"
+fi
 
 # ─── Summary ──────────────────────────────────────────────────────────────
 echo ""

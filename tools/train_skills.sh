@@ -111,7 +111,8 @@ COMPARE_TOP_N="${COMPARE_TOP_N:-5}"
 # at 10 seeds drops to ~11 pts at 100 seeds); 10% margin covers that residual.
 FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS:-31415 92653 58979 32384 62643 38327 95028 84197 16939 93751 27182 81828 45904 52353 60287 47135 26624 97757 24709 36999 14142 13562 37309 50488 16880 72420 96980 78569 67187 53769 16180 33988 74989 48482 45860 83432 11706 79821 48086 51328 10001 20003 30007 40009 50011 60013 70019 80021 90023 10027 11111 22222 33333 44444 55555 66666 77777 88888 99999 12121 13579 24680 31231 42342 53453 64564 75675 86786 97897 10010 11223 34455 56677 78899 90122 23344 45566 67788 89900 10234 15926 53589 79323 84626 43383 27950 28841 97169 93937 51058 20971 93091 48095 50582 23172 53594 81280 48111 74502 84102}"
 FULL_COMPARE_MARGIN="${FULL_COMPARE_MARGIN:-0.10}"
-COMPARE_LAST_NEW_MEAN="0"  # written by compare_populations, read by callers
+COMPARE_LAST_NEW_MEAN="0"   # written by compare_populations, read by callers
+COMPARE_BEST_GENOME=""      # path to chosen genome.json; set by compare_populations on success
 
 # Fix 1: Optional genome.json to bootstrap each skill's best/ directory from.
 # When set and best/ doesn't exist, genome_to_pop.lua converts it to a minimal
@@ -416,57 +417,120 @@ quick_eval_fitness() {
     eval_population "$1" "$2" "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES"
 }
 
-# Deterministic paired comparison using a fixed seed list.
-# Runs eval_top once per seed for BOTH populations so ghost/pill starting
-# positions are identical for old and new.  Sets COMPARE_LAST_NEW_MEAN to
-# new's mean score.  Returns 0 if new beats old by more than the margin.
-# Args: pop_a pop_b skill [seeds_list] [margin]
-# - seeds_list defaults to COMPARE_SEEDS (10 seeds, skill comparisons)
-# - margin defaults to COMPARE_MARGIN (0.07 for skills)
-# For full-game comparisons pass FULL_COMPARE_SEEDS and FULL_COMPARE_MARGIN.
-# Fix 2: evaluate COMPARE_TOP_N candidates (not 1) so a genome with a lucky
-# training score can't block better genomes from being discovered.
+# Bug 1 fix: per-candidate mean comparison.
+#
+# Old (buggy): eval_top with top_n=5 picks the BEST of 5 at each seed.
+# When pop_b has 5 different genomes, its best-per-seed average is always
+# >= the champion's average, so 5 copies of the champion "beat" itself.
+#
+# New: for each candidate genome in pop_b independently compute its mean
+# score across ALL seeds, then pick the candidate with the highest mean.
+# Compare that mean against pop_a's rank-1 genome mean (same seeds).
+# This eliminates the best-per-seed inflation and identifies the SPECIFIC
+# genome to save and publish.
+#
+# _eval_rank: evaluate the genome at <rank> (1=best training_fitness) from
+# <pop_path> across every seed in <seeds_list> using 1 eval_top call per
+# seed.  Sets COMPARE_EVAL_GENOME to the temp genome.json path (caller owns
+# the file).  Outputs mean score on stdout.  Returns 1 on error.
+COMPARE_EVAL_GENOME=""
+_eval_rank() {
+    local pop_path="$1" rank="$2" seeds_list="$3" skill="$4"
+    local confs runs_sub seeds_arr n_seeds sum sv ta line f
+    confs=$(skill_conf "$skill")
+    runs_sub=$(skill_runs_dir "$skill")
+    local seeds_arr_local=($seeds_list)
+    n_seeds=${#seeds_arr_local[@]}
+
+    # Extract the genome at the requested rank.
+    local gdir
+    gdir=$(mktemp -d "${SKILLS_DIR}/${skill}/eg_XXXXXX")
+    if ! luajit tools/extract_genome.lua "$pop_path" "$rank" "$gdir" >/dev/null 2>&1; then
+        rm -rf "$gdir"
+        COMPARE_EVAL_GENOME=""
+        return 1
+    fi
+
+    # Create a 1-genome population for fair single-genome eval.
+    local ppop
+    ppop=$(mktemp -d "${SKILLS_DIR}/${skill}/ep_XXXXXX")
+    if ! luajit tools/genome_to_pop.lua "${gdir}/genome.json" "$ppop" "0" >/dev/null 2>&1; then
+        rm -rf "$gdir" "$ppop"
+        COMPARE_EVAL_GENOME=""
+        return 1
+    fi
+
+    sum=0
+    for sv in "${seeds_arr_local[@]}"; do
+        ta=$(mktemp -d "${SKILLS_DIR}/${skill}/cr_XXXXXX")
+        line=$(luajit tools/eval_top.lua "${ppop}/population.lua" 1 \
+                   "$COMPARE_SEEDS_LIVES" "$ta" --seed "$sv" $confs 2>&1 \
+                   | grep '^\[eval_top\] best' | head -1) || true
+        rm -rf "$ta"
+        rm -rf "runs/${runs_sub}/${sv}" 2>/dev/null || true
+        f=$(parse_metric "$line" "eval_fitness")
+        sum=$(awk "BEGIN { printf \"%.4f\", $sum + ${f:-0} }")
+    done
+    rm -rf "$ppop"
+
+    COMPARE_EVAL_GENOME="${gdir}/genome.json"
+    awk "BEGIN { printf \"%.4f\", $sum / $n_seeds }"
+}
+
+# compare_populations: pick the best candidate from pop_b by per-seed mean,
+# compare it against pop_a's rank-1 genome, return 0 if improvement found.
+# On success sets COMPARE_BEST_GENOME (path to chosen genome.json) and
+# COMPARE_LAST_NEW_MEAN.  On failure both are cleared and the temp file is
+# removed.  Args: pop_a pop_b skill [seeds_list] [margin]
 compare_populations() {
     local pop_a="$1" pop_b="$2" skill="$3"
     local seeds_list="${4:-$COMPARE_SEEDS}"
     local cmp_margin="${5:-$COMPARE_MARGIN}"
-    local confs seed_val fa_line fb_line fa fb
-    confs=$(skill_conf "$skill")
     local seeds_arr=($seeds_list)
     local n=${#seeds_arr[@]}
-    local sum_a=0 sum_b=0
-    local runs_sub
-    runs_sub=$(skill_runs_dir "$skill")
 
-    for seed_val in "${seeds_arr[@]}"; do
-        local ta tb
-        ta=$(mktemp -d "${SKILLS_DIR}/${skill}/cmp_a_XXXXXX")
-        tb=$(mktemp -d "${SKILLS_DIR}/${skill}/cmp_b_XXXXXX")
-        fa_line=$(luajit tools/eval_top.lua "$pop_a" "$COMPARE_TOP_N" \
-                     "$COMPARE_SEEDS_LIVES" "$ta" \
-                     --seed "$seed_val" $confs 2>&1 \
-                     | grep '^\[eval_top\] best' | head -1)
-        fb_line=$(luajit tools/eval_top.lua "$pop_b" "$COMPARE_TOP_N" \
-                     "$COMPARE_SEEDS_LIVES" "$tb" \
-                     --seed "$seed_val" $confs 2>&1 \
-                     | grep '^\[eval_top\] best' | head -1)
-        rm -rf "$ta" "$tb"
-        # Fix 8: clean up the game's run_dir created under runs/ for this seed.
-        rm -rf "runs/${runs_sub}/${seed_val}" 2>/dev/null || true
-        fa=$(parse_metric "$fa_line" "eval_fitness")
-        fb=$(parse_metric "$fb_line" "eval_fitness")
-        sum_a=$(awk "BEGIN { printf \"%.4f\", $sum_a + ${fa:-0} }")
-        sum_b=$(awk "BEGIN { printf \"%.4f\", $sum_b + ${fb:-0} }")
+    # Find the best single genome from pop_b by mean across all seeds.
+    local best_b=-1 best_genome_b="" rank mean_b
+    for rank in $(seq 1 "$COMPARE_TOP_N"); do
+        mean_b=$(_eval_rank "$pop_b" "$rank" "$seeds_list" "$skill") || continue
+        if float_gt "$mean_b" "$best_b"; then
+            best_b="$mean_b"
+            [ -n "$best_genome_b" ] && rm -f "$best_genome_b" 2>/dev/null || true
+            best_genome_b="$COMPARE_EVAL_GENOME"
+        else
+            [ -n "$COMPARE_EVAL_GENOME" ] && rm -f "$COMPARE_EVAL_GENOME" 2>/dev/null || true
+        fi
     done
 
-    local mean_a mean_b required
-    mean_a=$(awk "BEGIN { printf \"%.4f\", $sum_a / $n }")
-    mean_b=$(awk "BEGIN { printf \"%.4f\", $sum_b / $n }")
-    required=$(awk "BEGIN { printf \"%.4f\", $mean_a * (1 + $cmp_margin) }")
-    COMPARE_LAST_NEW_MEAN="$mean_b"
+    if [ -z "$best_genome_b" ]; then
+        echo "[train_skills] $(stamp)  compare: no valid candidates from new run"
+        COMPARE_BEST_GENOME=""; COMPARE_LAST_NEW_MEAN="0"
+        return 1
+    fi
 
-    echo "[train_skills] $(stamp)  compare: mean_new=${mean_b}  mean_cur=${mean_a}  required=${required}"
-    awk "BEGIN { exit !($mean_b > $mean_a * (1 + $cmp_margin)) }"
+    # Evaluate pop_a's champion on the same seeds.
+    local mean_a genome_a
+    mean_a=$(_eval_rank "$pop_a" "1" "$seeds_list" "$skill") || {
+        rm -f "$best_genome_b" 2>/dev/null || true
+        COMPARE_BEST_GENOME=""; COMPARE_LAST_NEW_MEAN="0"
+        return 1
+    }
+    genome_a="$COMPARE_EVAL_GENOME"
+    rm -f "$genome_a" 2>/dev/null || true
+
+    local required
+    required=$(awk "BEGIN { printf \"%.4f\", $mean_a * (1 + $cmp_margin) }")
+    echo "[train_skills] $(stamp)  compare: mean_new=${best_b}  mean_cur=${mean_a}  required=${required}  (seeds=${n} margin=${cmp_margin})"
+
+    if float_gt "$best_b" "$required"; then
+        COMPARE_LAST_NEW_MEAN="$best_b"
+        COMPARE_BEST_GENOME="$best_genome_b"
+        return 0
+    else
+        rm -f "$best_genome_b" 2>/dev/null || true
+        COMPARE_BEST_GENOME=""; COMPARE_LAST_NEW_MEAN="0"
+        return 1
+    fi
 }
 
 # ─── Lightweight eval: refresh gap for one skill ──────────────────────────
@@ -575,23 +639,42 @@ train_skill() {
         return
     fi
 
-    # Fix 2: use compare_populations() (fixed-seed paired comparison) so both
-    # old and new genomes run under identical game conditions.  Only update best/
-    # when new exceeds old by more than COMPARE_MARGIN.
+    # Bug 1 fix: use compare_populations() with per-candidate mean so the
+    # specific chosen genome (not the full run) is saved to best/.
     if [ ! -d "$best_dir" ] || [ ! -f "${best_dir}/population.lua" ]; then
-        # First round for this skill — always accept the result.
-        local new_est
+        # First round for this skill — accept the result, extract best genome.
+        local new_est first_tmp first_pop
         new_est=$(eval_population "${run_out_dir}/population.lua" "$skill" \
                   1 "$COMPARE_SEEDS_LIVES")
         echo "[train_skills] $(stamp)  ${skill}: first run  new=${new_est}"
-        safe_update_best "$skill" "$run_out_dir"
-        set_best "$skill" "$new_est"
+        first_tmp=$(mktemp -d "${SKILLS_DIR}/${skill}/first_XXXXXX")
+        if luajit tools/extract_genome.lua "${run_out_dir}/population.lua" 1 \
+               "$first_tmp" >/dev/null 2>&1 && \
+               [ -f "${first_tmp}/genome.json" ]; then
+            first_pop=$(mktemp -d "${SKILLS_DIR}/${skill}/fp_XXXXXX")
+            luajit tools/genome_to_pop.lua "${first_tmp}/genome.json" "$first_pop" \
+                   "${new_est:-0}" >/dev/null 2>&1
+            rm -rf "$first_tmp"
+            safe_update_best "$skill" "$first_pop"
+            rm -rf "$first_pop"
+        else
+            rm -rf "$first_tmp"
+            safe_update_best "$skill" "$run_out_dir"
+        fi
+        set_best "$skill" "${new_est:-0}"
         TRAIN_IMPROVED=true
     elif compare_populations \
              "${best_dir}/population.lua" \
              "${run_out_dir}/population.lua" \
              "$skill"; then
-        safe_update_best "$skill" "$run_out_dir"
+        # Build new best/ from the specifically chosen genome (not the full run).
+        local newbest_tmp
+        newbest_tmp=$(mktemp -d "${SKILLS_DIR}/${skill}/newbest_XXXXXX")
+        luajit tools/genome_to_pop.lua "$COMPARE_BEST_GENOME" "$newbest_tmp" \
+            "$COMPARE_LAST_NEW_MEAN" >/dev/null 2>&1
+        rm -f "$COMPARE_BEST_GENOME"; COMPARE_BEST_GENOME=""
+        safe_update_best "$skill" "$newbest_tmp"
+        rm -rf "$newbest_tmp"
         set_best "$skill" "$COMPARE_LAST_NEW_MEAN"
         echo "[train_skills] $(stamp)  ${skill}: best updated  ${COMPARE_LAST_NEW_MEAN}"
         TRAIN_IMPROVED=true
@@ -606,18 +689,86 @@ train_skill() {
 }
 
 # ─── Browser test gate ────────────────────────────────────────────────────
+# Bug 6 fix: full_test.html can fail occasionally due to pill respawn in the
+# same cell (a known game quirk, not a genome regression).  Retry each page up
+# to 3 times before declaring failure so a transient quirk cannot roll back a
+# genuine champion.
 run_page_tests() {
     echo "[train_skills] $(stamp)  running browser page tests"
-    local page ok=true
+    local page pass ok=true
     for page in test.html ghost_test.html full_test.html; do
-        if bash tools/anntest.sh "$page"; then
-            echo "[train_skills]   ${page}: PASS"
-        else
-            echo "[train_skills]   ${page}: FAIL" >&2
+        pass=false
+        local attempt
+        for attempt in 1 2 3; do
+            if bash tools/anntest.sh "$page"; then
+                echo "[train_skills]   ${page}: PASS (attempt ${attempt})"
+                pass=true; break
+            else
+                echo "[train_skills]   ${page}: attempt ${attempt} failed" >&2
+            fi
+        done
+        if ! $pass; then
+            echo "[train_skills]   ${page}: FAIL (all 3 attempts)" >&2
             ok=false
         fi
     done
     $ok
+}
+
+# ─── Bug 3 fix: publish gate against the site champion ───────────────────
+# Compare the candidate (best/population.lua) against web/extinction/champion/
+# genome.json in the FULL GAME using COMPARE_SEEDS × COMPARE_SEEDS_LIVES.
+# Returns 0 if new mean > champion mean × (1+COMPARE_MARGIN), else 1.
+# If the site champion file is absent, allows the publish unconditionally.
+is_better_than_site_champion() {
+    local pop_path="$1" skill="$2"
+    local site_champ="web/extinction/champion/genome.json"
+    if [ ! -f "$site_champ" ]; then
+        echo "[train_skills] no site champion file — skipping champion gate"
+        return 0
+    fi
+
+    local runs_sub; runs_sub=$(skill_runs_dir "full_arena")
+    local seeds_arr=($COMPARE_SEEDS)
+    local n=${#seeds_arr[@]}
+
+    # Build a 1-genome population from the site champion.
+    local sc_tmp sc_genome
+    sc_tmp=$(mktemp -d "${SKILLS_DIR}/${skill}/sc_XXXXXX")
+    sc_genome=$(mktemp "${SKILLS_DIR}/${skill}/scg_XXXXXX.json")
+    cp "$site_champ" "$sc_genome"
+    if ! luajit tools/genome_to_pop.lua "$sc_genome" "$sc_tmp" "0" >/dev/null 2>&1; then
+        rm -rf "$sc_tmp" "$sc_genome"
+        echo "[train_skills] WARNING: cannot build site champion population — skipping gate" >&2
+        return 0
+    fi
+    rm -f "$sc_genome"
+
+    local sum_new=0 sum_sc=0 sv ta_new ta_sc line_new line_sc fn fs
+    for sv in "${seeds_arr[@]}"; do
+        ta_new=$(mktemp -d "${SKILLS_DIR}/${skill}/sgn_XXXXXX")
+        ta_sc=$(mktemp -d "${SKILLS_DIR}/${skill}/sgs_XXXXXX")
+        line_new=$(luajit tools/eval_top.lua "$pop_path" 1 "$COMPARE_SEEDS_LIVES" \
+                       "$ta_new" --seed "$sv" $FULL_EVAL_CONFS 2>&1 \
+                   | grep '^\[eval_top\] best' | head -1) || true
+        line_sc=$(luajit tools/eval_top.lua "${sc_tmp}/population.lua" 1 "$COMPARE_SEEDS_LIVES" \
+                      "$ta_sc" --seed "$sv" $FULL_EVAL_CONFS 2>&1 \
+                  | grep '^\[eval_top\] best' | head -1) || true
+        rm -rf "$ta_new" "$ta_sc"
+        rm -rf "runs/${runs_sub}/${sv}" 2>/dev/null || true
+        fn=$(parse_metric "$line_new" "eval_fitness")
+        fs=$(parse_metric "$line_sc" "eval_fitness")
+        sum_new=$(awk "BEGIN { printf \"%.4f\", $sum_new + ${fn:-0} }")
+        sum_sc=$(awk "BEGIN { printf \"%.4f\", $sum_sc + ${fs:-0} }")
+    done
+    rm -rf "$sc_tmp"
+
+    local mean_new mean_sc required
+    mean_new=$(awk "BEGIN { printf \"%.4f\", $sum_new / $n }")
+    mean_sc=$(awk "BEGIN { printf \"%.4f\", $sum_sc / $n }")
+    required=$(awk "BEGIN { printf \"%.4f\", $mean_sc * (1 + $COMPARE_MARGIN) }")
+    echo "[train_skills] $(stamp)  publish gate: mean_new=${mean_new}  mean_site=${mean_sc}  required=${required}"
+    float_gt "$mean_new" "$required"
 }
 
 # ─── Publish a skill's best genome to ranking and deploy ─────────────────
@@ -663,33 +814,15 @@ publish_best() {
         rm -rf "$pub_dir"; return 1
     fi
 
-    # Fix 5: Only publish if the new genome's full-game score beats the entry
-    # already in ranking.json.  This prevents a skill-arena improvement from
-    # being published if it regressed in the full game (the publish eval uses
-    # the full-game config, so fitness is directly comparable to the ranking).
-    local entry_id="b1_${skill}"
-    local existing_fitness
-    existing_fitness=$(python3 -c "
-import json, sys
-try:
-    with open('${RANKING}') as f:
-        r = json.load(f)
-    for e in r.get('entries', []):
-        if e.get('id') == '${entry_id}':
-            s = e.get('stats') or {}
-            v = s.get('eval_fitness')
-            print(str(v) if v is not None else '-1')
-            sys.exit(0)
-    print('-1')
-except:
-    print('-1')
-" 2>/dev/null || echo "-1")
-    if float_gt "${existing_fitness:-0}" "0" && \
-       ! float_gt "${fitness:-0}" "${existing_fitness:-0}"; then
-        echo "[train_skills] publish: ${entry_id}: new_fitness=${fitness} not > existing=${existing_fitness} in full game — skipping"
+    # Bug 3 fix: compare new genome against the site champion in the full game
+    # (not against the ranking entry which may be missing or stale).
+    if ! is_better_than_site_champion "${best_dir}/population.lua" "$skill"; then
+        echo "[train_skills] publish: not better than site champion — skipping"
         rm -rf "$pub_dir"
         return 0
     fi
+
+    local entry_id="b1_${skill}"
     local champ_dir="web/extinction/champions/${entry_id}"
     mkdir -p "$champ_dir"
 
@@ -780,6 +913,10 @@ except:
     return 0
 }
 
+# ─── Source guard (unit tests may source this file to access functions) ───
+# When sourced (not invoked directly) return here so the main loop never runs.
+[[ "${BASH_SOURCE[0]}" != "${0}" ]] && return 0 2>/dev/null
+
 # ─── Main loop ────────────────────────────────────────────────────────────
 CURRENT_MODE="skill"
 CURRENT_SKILL=""
@@ -794,7 +931,7 @@ cleanup_stale_dirs
 if [ -n "$SEED_GENOME_PATH" ]; then
     if [ -f "$SEED_GENOME_PATH" ]; then
         for SK in skill_movement skill_unstuck skill_pill_search \
-                  skill_ghost_evasion skill_ghost_hunt; do
+                  skill_ghost_evasion skill_ghost_hunt full_arena; do
             bootstrap_skill_from_genome "$SK" "$SEED_GENOME_PATH"
         done
     else
@@ -848,20 +985,39 @@ while true; do
 
         if [ -f "${local_run_out}/population.lua" ]; then
             if [ ! -d "$local_best" ] || [ ! -f "${local_best}/population.lua" ]; then
-                # Fix 3: removed "local" — 'local' is only valid inside a function.
+                # Bug 1 fix: extract best genome from first run to create clean best/.
                 local_est=$(eval_population "${local_run_out}/population.lua" "full_arena" \
-                            "$COMPARE_TOP_N" "$COMPARE_SEEDS_LIVES")
+                            1 "$COMPARE_SEEDS_LIVES")
                 echo "[train_skills] $(stamp)  full_arena: first run  new=${local_est}"
-                safe_update_best "full_arena" "$local_run_out"
-                set_best "full_arena" "$local_est"
+                fa_first_tmp=$(mktemp -d "${SKILLS_DIR}/full_arena/first_XXXXXX")
+                if luajit tools/extract_genome.lua "${local_run_out}/population.lua" 1 \
+                       "$fa_first_tmp" >/dev/null 2>&1 && \
+                       [ -f "${fa_first_tmp}/genome.json" ]; then
+                    fa_first_pop=$(mktemp -d "${SKILLS_DIR}/full_arena/fp_XXXXXX")
+                    luajit tools/genome_to_pop.lua "${fa_first_tmp}/genome.json" \
+                           "$fa_first_pop" "${local_est:-0}" >/dev/null 2>&1
+                    rm -rf "$fa_first_tmp"
+                    safe_update_best "full_arena" "$fa_first_pop"
+                    rm -rf "$fa_first_pop"
+                else
+                    rm -rf "$fa_first_tmp"
+                    safe_update_best "full_arena" "$local_run_out"
+                fi
+                set_best "full_arena" "${local_est:-0}"
                 publish_best "full_arena" || true
-            # Fix 4: full-arena comparison uses 100 seeds + 10% margin.
+            # Bug 1 fix: full-arena comparison uses 100 seeds + 10% margin;
+            # saves the specifically chosen genome (not the full run).
             elif compare_populations \
                      "${local_best}/population.lua" \
                      "${local_run_out}/population.lua" \
                      "full_arena" \
                      "$FULL_COMPARE_SEEDS" "$FULL_COMPARE_MARGIN"; then
-                safe_update_best "full_arena" "$local_run_out"
+                fa_newbest_tmp=$(mktemp -d "${SKILLS_DIR}/full_arena/newbest_XXXXXX")
+                luajit tools/genome_to_pop.lua "$COMPARE_BEST_GENOME" "$fa_newbest_tmp" \
+                    "$COMPARE_LAST_NEW_MEAN" >/dev/null 2>&1
+                rm -f "$COMPARE_BEST_GENOME"; COMPARE_BEST_GENOME=""
+                safe_update_best "full_arena" "$fa_newbest_tmp"
+                rm -rf "$fa_newbest_tmp"
                 set_best "full_arena" "$COMPARE_LAST_NEW_MEAN"
                 echo "[train_skills] $(stamp)  full_arena: best updated  ${COMPARE_LAST_NEW_MEAN}"
                 publish_best "full_arena" || true

@@ -516,6 +516,52 @@ ROUNDLIM_FALLBACK=$(
     && ok "round-limit: fallback picks highest gap (skill_movement=0.90) when all skills over limit" \
     || fail "round-limit: expected skill_movement (fallback), got '${ROUNDLIM_FALLBACK}'"
 
+# ─── is_all_ready: round-limit unblocks full-arena entry ─────────────────
+# Point 4 requirement: island with pills always above target still enters
+# full_arena once every skill has either met the gap target or hit the limit.
+echo ""
+echo "── is_all_ready: full-arena entry with stuck pill skill ──"
+ALLREADY_DIR="$TMP/allready"
+for SK2 in skill_movement skill_unstuck skill_ghost_evasion skill_ghost_hunt; do
+    mkdir -p "${ALLREADY_DIR}/${SK2}"
+    echo "0.05" > "${ALLREADY_DIR}/${SK2}/gap.txt"           # all below target ✓
+    echo "0"    > "${ALLREADY_DIR}/${SK2}/rounds_no_save.txt"
+done
+mkdir -p "${ALLREADY_DIR}/skill_pill_search"
+echo "0.80"  > "${ALLREADY_DIR}/skill_pill_search/gap.txt"  # stuck above target
+echo "0"     > "${ALLREADY_DIR}/skill_pill_search/rounds_no_save.txt"
+
+# Not ready: pills above target, round limit not yet reached.
+AR_NOT_READY=$(
+    SKILLS_DIR="$ALLREADY_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1
+             is_all_ready && echo "READY" || echo "NOT_READY"'
+) || AR_NOT_READY="ERROR"
+[ "$AR_NOT_READY" = "NOT_READY" ] \
+    && ok "is_all_ready: not ready when pill gap=0.80 and rounds_no_save=0 < limit=10" \
+    || fail "is_all_ready: expected NOT_READY, got '${AR_NOT_READY}'"
+
+# Ready once pill skill hits the round limit.
+echo "10" > "${ALLREADY_DIR}/skill_pill_search/rounds_no_save.txt"
+AR_READY=$(
+    SKILLS_DIR="$ALLREADY_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1
+             is_all_ready && echo "READY" || echo "NOT_READY"'
+) || AR_READY="ERROR"
+[ "$AR_READY" = "READY" ] \
+    && ok "is_all_ready: ready when pill gap=0.80 but rounds_no_save=10 >= limit=10" \
+    || fail "is_all_ready: expected READY when pill skill at round limit, got '${AR_READY}'"
+
+# SKILL_ROUND_LIMIT=0 (disabled) → round limit never unblocks, not ready.
+AR_DISABLED=$(
+    SKILLS_DIR="$ALLREADY_DIR" SKILL_ROUND_LIMIT=0 NO_PUBLISH=1 \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1
+             is_all_ready && echo "READY" || echo "NOT_READY"'
+) || AR_DISABLED="ERROR"
+[ "$AR_DISABLED" = "NOT_READY" ] \
+    && ok "is_all_ready: not ready when SKILL_ROUND_LIMIT=0 (limit disabled) and pill gap=0.80" \
+    || fail "is_all_ready: expected NOT_READY with limit disabled, got '${AR_DISABLED}'"
+
 # ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
 echo ""
 echo "── island smoke test: 3 islands × 1 round ──"

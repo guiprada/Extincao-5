@@ -98,6 +98,7 @@ reset_island() {
     ISLAND_FA_STAGNATION=0
     rm -f "$STAGNATION_BEST_FILE"
     rm -f "${SKILLS_DIR}/skill_total_stagnation.txt"
+    rm -f "${SKILLS_DIR}/full_arena_reached.txt"
     # New seed within this island's range to diverge from previous run.
     local time_offset=$(( $(date +%s) % 100000 ))
     SEED=$(( RUNS_SEED_MIN + time_offset ))

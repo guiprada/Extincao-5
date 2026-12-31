@@ -1082,6 +1082,25 @@ select_skill() {
     echo "$best_skill"
 }
 
+# Returns 0 (true) when every skill is "done" for the full-arena transition.
+# A skill is done when its gap < GAP_THRESHOLD (target met) OR when it has
+# exhausted SKILL_ROUND_LIMIT consecutive rounds without saving an improvement.
+# This unblocks the full-arena stage even when a skill is permanently stuck.
+is_all_ready() {
+    local sk gap rns
+    for sk in skill_movement skill_unstuck skill_pill_search \
+              skill_ghost_evasion skill_ghost_hunt; do
+        gap=$(get_gap "$sk")
+        float_lt "${gap:-1.0}" "$GAP_THRESHOLD" && continue
+        if [ "${SKILL_ROUND_LIMIT:-0}" -gt 0 ]; then
+            rns=$(cat "${SKILLS_DIR}/${sk}/rounds_no_save.txt" 2>/dev/null || echo 0)
+            [ "$rns" -ge "$SKILL_ROUND_LIMIT" ] && continue
+        fi
+        return 1
+    done
+    return 0
+}
+
 # ─── Main entry point (callable after sourcing) ───────────────────────────
 # Island workers source this file (functions only), then call run_main_loop()
 # with their own SKILLS_DIR/SEED_FILE set, and on_after_full_arena_round()
@@ -1119,25 +1138,15 @@ echo "[train_skills] $(stamp)  starting skill loop  seed=${SEED}"
 while true; do
     check_disk
 
-    # Refresh gaps for all skills.
-    for SK in skill_movement skill_unstuck skill_pill_search \
-              skill_ghost_evasion skill_ghost_hunt; do
-        eval_skill "$SK" || true
-    done
-
-    # Check full-arena criterion.
-    ALL_READY=true
-    for SK in skill_movement skill_unstuck skill_pill_search \
-              skill_ghost_evasion skill_ghost_hunt; do
-        if ! float_lt "$(get_gap "$SK")" "$GAP_THRESHOLD"; then
-            ALL_READY=false; break
-        fi
-    done
-
-    if $ALL_READY; then
+    # Transition to full_arena when every skill has either met the gap target
+    # or exhausted its per-skill round budget (SKILL_ROUND_LIMIT).
+    # Once entered, the flag file keeps the island in full_arena across restarts
+    # so a skill whose gap is still above target cannot pull it back to skill mode.
+    if is_all_ready || [ -f "${SKILLS_DIR}/full_arena_reached.txt" ]; then
+        touch "${SKILLS_DIR}/full_arena_reached.txt"
         CURRENT_MODE="full_arena"; CURRENT_SKILL="full_arena"
         update_state_all
-        echo "[train_skills] $(stamp)  ALL 5 GAPS < ${GAP_THRESHOLD} — running full arena"
+        echo "[train_skills] $(stamp)  ALL SKILLS READY — running full arena"
 
         local_runs_subdir=$(skill_runs_dir "full_arena")
         local_run_out="${RUNS_BASE}/${local_runs_subdir}/${SEED}"
@@ -1212,6 +1221,12 @@ while true; do
         prune_runs_dir
     else
         CURRENT_MODE="skill"
+
+        # Refresh gaps for all skills (only needed in skill mode).
+        for SK in skill_movement skill_unstuck skill_pill_search \
+                  skill_ghost_evasion skill_ghost_hunt; do
+            eval_skill "$SK" || true
+        done
 
         # select_skill respects SKILL_ROUND_LIMIT: skips skills that have been
         # trained too many consecutive rounds without saving an improvement.

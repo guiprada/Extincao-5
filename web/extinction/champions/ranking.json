@@ -18,6 +18,7 @@
     "_update_procedure": "Extincao-5-local runs eval_top.lua after each training stage, writes the champion genome to champions/<id>/genome.json, and updates (or adds) the entry here with fresh stats. The ranking is rebuilt in full after every new best."
   },
   "schema_version": 1,
+  "current_champion_id": "b1_stage2_evasion_from_s22",
   "updated_at": "2026-12-31T01:03:25Z",
   "entries": [
     {

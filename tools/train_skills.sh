@@ -937,6 +937,10 @@ ROUNDS_DONE=0
 
 recover_best_dirs
 cleanup_stale_dirs
+# Prune old training runs and skill dirs at startup so stale eval outputs from
+# crashed is_better_than_site_champion() calls don't accumulate between restarts.
+prune_skill_runs
+prune_runs_dir
 
 # Fix 1: Bootstrap best/ directories from SEED_GENOME_PATH if provided and
 # the skill has no existing best/ yet.  Used to start from the s22 champion

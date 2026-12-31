@@ -387,8 +387,13 @@ async function main() {
   // Load ranking and render it; failures are non-fatal.
   const ranking = await loadRanking();
 
-  // If champion was loaded from champion/genome.json (id=null), identify it in the
-  // ranking by comparing genome content with each neat entry's genome file.
+  // Identify which ranking entry is the currently loaded champion.
+  // Primary: ranking.current_champion_id written whenever champion/genome.json changes.
+  // Fallback: scan genome content — slow and fails if the entry file was updated by
+  // a later training run, so it is kept only for old ranking.json without the field.
+  if (!activeId && ranking && ranking.current_champion_id) {
+    activeId = ranking.current_champion_id;
+  }
   if (!activeId && champGenomeStr && ranking) {
     for (const e of ranking.entries.filter(e => e.type === 'neat' && e.genome_path)) {
       try {

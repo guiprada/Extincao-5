@@ -18,7 +18,7 @@
     "_update_procedure": "Extincao-5-local runs eval_top.lua after each training stage, writes the champion genome to champions/<id>/genome.json, and updates (or adds) the entry here with fresh stats. The ranking is rebuilt in full after every new best."
   },
   "schema_version": 1,
-  "updated_at": "2026-12-30T10:07:24Z",
+  "updated_at": "2026-12-31T01:03:25Z",
   "entries": [
     {
       "id": "baseline_pill",
@@ -50,6 +50,22 @@
         "max_stuck_s": 0.22,
         "eval_fitness": null,
         "n_lives_sampled": 50000
+      }
+    },
+    {
+      "id": "b1_stage2_evasion_from_s22",
+      "display_name": "b1 stage2_evasion (from s22)",
+      "type": "neat",
+      "ann_mode": "b1",
+      "fitness_strategy": "stage2_evasion",
+      "strategy": null,
+      "genome_path": "champions/b1_stage2_evasion_from_s22/genome.json",
+      "stats": {
+        "cells_per_life": 10.85,
+        "avg_lifetime_s": 1.36,
+        "max_stuck_s": 9.01,
+        "eval_fitness": null,
+        "n_lives_sampled": 150000
       }
     },
     {

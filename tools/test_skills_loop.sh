@@ -660,8 +660,74 @@ STAG2_NOT_DONE=$(
 _st2_threshold=$(( ${STAG2_NOT_DONE:-0} * 10 ))
 [ "$_st2_threshold" -lt 15 ] && _st2_threshold=15
 [ "$STAG2_NOT_DONE" = "2" ] && [ "$_st2_threshold" = "20" ] \
-    && ok "stagnation-threshold: 2 stuck skills → not_done=2, threshold=max(15,20)=20 (old limit was 15)" \
+    && ok "stagnation-threshold: _count_skills_not_done=2 for 2 stuck-not-at-limit skills (would need 20 rounds)" \
     || fail "stagnation-threshold: expected not_done=2 threshold=20, got not_done='${STAG2_NOT_DONE}' threshold='${_st2_threshold}'"
+
+# ─── Round-sequence: 2 stuck skills, no reset before full_arena ───────────
+# Sources the ACTUAL on_after_skill_round from train_island_worker.sh to verify
+# that after 20 simulated rounds (10 on pills, 10 on hunt — no saves at any
+# point), the island was NOT reset and is_all_ready fires.
+#
+# With the OLD dynamic-threshold code (b1180a7), when pill_search hit its limit
+# at round 10, not_done dropped from 2→1 and stag_limit dropped from 20→15.
+# stag_count was already 10, so the island was reset at round 15 — before
+# ghost_hunt could exhaust its budget and trigger is_all_ready.
+#
+# With the new code (no reset in skill phase), the island survives to round 20.
+echo ""
+echo "── round-sequence: 2 stuck skills → full_arena without reset ──"
+RS_DIR="$TMP/roundseq"
+for SK2 in skill_movement skill_unstuck skill_ghost_evasion; do
+    mkdir -p "${RS_DIR}/${SK2}"
+    echo "0.05" > "${RS_DIR}/${SK2}/gap.txt"
+    echo "0"    > "${RS_DIR}/${SK2}/rounds_no_save.txt"
+done
+mkdir -p "${RS_DIR}/skill_pill_search"
+mkdir -p "${RS_DIR}/skill_ghost_hunt"
+echo "0.80" > "${RS_DIR}/skill_pill_search/gap.txt"
+echo "0"    > "${RS_DIR}/skill_pill_search/rounds_no_save.txt"
+echo "0.70" > "${RS_DIR}/skill_ghost_hunt/gap.txt"
+echo "0"    > "${RS_DIR}/skill_ghost_hunt/rounds_no_save.txt"
+
+RS_RESULT=$(
+    SKILLS_DIR="$RS_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    SEED_FILE="$TMP/rs_seed.txt" STATE_FILE="$TMP/rs_state.json" \
+    ISLAND_ID=99 \
+    bash << 'RSEOF'
+        set +e
+        # Source island worker: loads on_after_skill_round, etc.; source guard
+        # prevents run_main_loop from firing.
+        source tools/train_island_worker.sh 99 >/dev/null 2>&1
+
+        RESET_FIRED=0
+        reset_island() { RESET_FIRED=$(( RESET_FIRED + 1 )); }
+
+        # Rounds 1-10: pill_search trained, no improvements → rounds_no_save[pills]→10
+        for _round in $(seq 1 10); do
+            rns=$(cat "${SKILLS_DIR}/skill_pill_search/rounds_no_save.txt" 2>/dev/null || echo 0)
+            echo $(( rns + 1 )) > "${SKILLS_DIR}/skill_pill_search/rounds_no_save.txt"
+            on_after_skill_round "skill_pill_search" >/dev/null 2>&1
+        done
+
+        # Rounds 11-20: ghost_hunt trained, no improvements → rounds_no_save[hunt]→10
+        for _round in $(seq 11 20); do
+            rns=$(cat "${SKILLS_DIR}/skill_ghost_hunt/rounds_no_save.txt" 2>/dev/null || echo 0)
+            echo $(( rns + 1 )) > "${SKILLS_DIR}/skill_ghost_hunt/rounds_no_save.txt"
+            on_after_skill_round "skill_ghost_hunt" >/dev/null 2>&1
+        done
+
+        if [ "$RESET_FIRED" -gt 0 ]; then
+            echo "RESET_FIRED_${RESET_FIRED}"
+        elif is_all_ready; then
+            echo "REACHED_FULL_ARENA"
+        else
+            echo "NOT_ALL_READY"
+        fi
+RSEOF
+) || RS_RESULT="ERROR"
+[ "$RS_RESULT" = "REACHED_FULL_ARENA" ] \
+    && ok "roundseq: 2 stuck skills reach is_all_ready after 20 rounds with no island reset" \
+    || fail "roundseq: expected REACHED_FULL_ARENA, got '${RS_RESULT}' (island may have been reset prematurely)"
 
 # ─── Full_arena training: best/ written ──────────────────────────────────
 # Catches the bug: safe_update_best not called inside the full_arena block of

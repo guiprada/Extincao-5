@@ -82,7 +82,7 @@ fi
 # Clear positional args first so the seed-override check ($1 as numeric seed)
 # does not fire on ISLAND_ID.
 set --
-source "$(dirname "$0")/train_skills.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/train_skills.sh"
 
 # ─── Helper: reset this island to a fresh random population ───────────────
 
@@ -138,18 +138,13 @@ on_after_skill_round() {
         else
             stag_count=$(( stag_count + 1 ))
             echo "${stag_count}:${cur_total}" > "$sf"
-            # Dynamic limit: each stuck skill (gap above target, not yet at round
-            # limit) needs up to SKILL_ROUND_LIMIT rounds before it can unblock
-            # the full-arena transition.  Reset only after all stuck skills have
-            # had their chance → threshold = max(15, N_not_done × SKILL_ROUND_LIMIT).
             local not_done; not_done=$(_count_skills_not_done)
-            local stag_limit=$(( not_done * ${SKILL_ROUND_LIMIT:-10} ))
-            [ "$stag_limit" -lt 15 ] && stag_limit=15
-            echo "[island ${ISLAND_ID}] skill_total_stagnation=${stag_count}/${stag_limit} (not_done=${not_done} total_saves=${cur_total})"
-            if [ "$stag_count" -ge "$stag_limit" ]; then
-                echo "[island ${ISLAND_ID}] $(stamp)  no skill improved for ${stag_count} rounds (limit=${stag_limit}) — resetting island"
-                reset_island
-            fi
+            echo "[island ${ISLAND_ID}] skill_total_stagnation=${stag_count} (not_done=${not_done} total_saves=${cur_total})"
+            # No reset during the skill phase: the round limit guarantees every
+            # stuck skill (above target, under limit) will exhaust its budget;
+            # is_all_ready then advances the island to full_arena without a reset.
+            # Stagnation reset for genuine stuck loops is handled exclusively by
+            # on_after_full_arena_round (saved_count-based, as before).
         fi
     else
         echo "0:${cur_total}" > "$sf"
@@ -198,5 +193,10 @@ on_after_full_arena_round() {
         reset_island
     fi
 }
+
+# ─── Source guard ─────────────────────────────────────────────────────────
+# When sourced (not invoked directly) return here so tests can call
+# on_after_skill_round / on_after_full_arena_round without starting training.
+[[ "${BASH_SOURCE[0]}" != "${0}" ]] && return 0 2>/dev/null
 
 run_main_loop

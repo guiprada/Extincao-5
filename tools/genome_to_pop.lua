@@ -174,12 +174,12 @@ end
 
 -- ── Reconstruct innovation manager from genome ──────────────────────────────
 -- pop_io.restore requires innovation_manager to be present in the population.lua.
--- We reconstruct it from the genome's link genes: links[from_id][to_id] = id.
--- The neurons table (for split-link innovations) cannot be recovered from
--- genome.json alone, so we leave it empty; new neuron-split mutations will
--- get fresh IDs starting from id_count.
+-- links[from_id][to_id] = id mirrors the NEAT mutation table.
+-- neurons[x][y] = id registers each hidden neuron's split-link innovation so
+-- future mutations recognise them (matches ann_neat.lua get_neuron_innovation_id).
 local function build_innovation_manager(genome)
-    local links_map = {}
+    local links_map   = {}
+    local neurons_map = {}
     local max_id = 0
 
     for _, link in ipairs(genome.links or {}) do
@@ -194,9 +194,14 @@ local function build_innovation_manager(genome)
     end
     for _, neuron in ipairs(genome.neurons or {}) do
         if neuron.id and neuron.id > max_id then max_id = neuron.id end
+        if neuron.neuron_type == "hidden" and
+           neuron.x ~= nil and neuron.y ~= nil then
+            neurons_map[neuron.x] = neurons_map[neuron.x] or {}
+            neurons_map[neuron.x][neuron.y] = neuron.id
+        end
     end
 
-    return { id_count = max_id + 1, links = links_map, neurons = {} }
+    return { id_count = max_id + 1, links = links_map, neurons = neurons_map }
 end
 
 -- ── Main ────────────────────────────────────────────────────────────────────
@@ -228,22 +233,39 @@ end
 
 local innov_state = build_innovation_manager(genome_data)
 
+-- Build the history entry and species entry.  specie_id=1 must match species[1].id
+-- so population_io.restore keeps the entry when speciating=true.  leader_genome and
+-- history inside the species entry are required by restore's species-reconstruction path.
+local history_entry = {
+    fitness   = init_fitness,
+    genome    = genome_data,
+    specie_id = 1,
+}
+local species_table = {
+    {
+        id                  = 1,
+        history_fitness_sum = init_fitness,
+        history             = { history_entry },
+        leader_genome       = genome_data,
+    }
+}
+
 out_f:write("return {\n")
-out_f:write("  innovation_manager = " .. serialize(innov_state, "  ") .. ",\n")
-out_f:write("  species            = {},\n")
-out_f:write("  specie_threshold   = 3,\n")
-out_f:write("  history_fitness_sum = 0,\n")
-out_f:write("  active_size        = 1,\n")
-out_f:write("  population_size    = 1,\n")
-out_f:write("  count              = 0,\n")
-out_f:write("  history = {\n")
-out_f:write("    {\n")
-out_f:write("      fitness  = " .. string.format("%.6f", init_fitness) .. ",\n")
-out_f:write("      genome   = " .. serialize(genome_data, "      ") .. "\n")
-out_f:write("    }\n")
-out_f:write("  }\n")
+out_f:write("  innovation_manager  = " .. serialize(innov_state,    "  ") .. ",\n")
+out_f:write("  species             = " .. serialize(species_table,   "  ") .. ",\n")
+out_f:write("  specie_threshold    = 3,\n")
+out_f:write("  history_fitness_sum = " .. string.format("%.6f", init_fitness) .. ",\n")
+out_f:write("  active_size         = 1,\n")
+out_f:write("  population_size     = 1,\n")
+out_f:write("  count               = 0,\n")
+out_f:write("  history             = " .. serialize({ history_entry }, "  ") .. "\n")
 out_f:write("}\n")
 out_f:close()
 
-print(string.format("[genome_to_pop] wrote %s  (genome from %s, fitness=%.3f)",
-    out_path, genome_path, init_fitness))
+print(string.format("[genome_to_pop] wrote %s  (genome from %s, fitness=%.3f, neurons_map=%d)",
+    out_path, genome_path, init_fitness,
+    (function()
+        local c = 0
+        for _ in pairs(innov_state.neurons) do c = c + 1 end
+        return c
+    end)()))

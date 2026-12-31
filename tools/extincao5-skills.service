@@ -57,6 +57,7 @@ Type=simple
 User=CHANGE_ME
 WorkingDirectory=/home/CHANGE_ME/Extincao-5
 
+Environment=SEED_GENOME_PATH=/home/CHANGE_ME/Extincao-5/web/extinction/champions/b1_stage3_full_s22/genome.json
 ExecStart=/bin/bash tools/train_skills.sh
 
 RestartSec=60

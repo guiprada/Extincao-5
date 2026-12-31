@@ -172,6 +172,12 @@ local ok, err = xpcall(function()
 	-- cancels out and the score difference is purely from the genome.
 	if _eval_seed then _BATCH_SEED = _eval_seed end
 
+	-- Fix 8: Disable population checkpoint saves during eval.  eval_top writes
+	-- its own genome.json/vectors.json to outdir; the game's saves would create
+	-- files in runs/ that accumulate to ~1 MB per publish round.
+	local _pop_io = require "qpd.population_io"
+	_pop_io.save = function() return true end
+
 	local extinction = require "gamestates.extinction"
 	extinction.load()
 
@@ -206,15 +212,17 @@ local ok, err = xpcall(function()
 		local ghosts_sum   = 0.0
 		local genome_done  = false
 
-		-- Fix 3: tracking for max_stuck_s — longest gap (in ticks) between
-		-- consecutive new-cell visits across all lives of this genome.
-		-- max_stuck_ticks is the global max; life_prev_cells / life_last_tick
-		-- reset at the start of each life (inside pop.replace after a:reset).
-		-- ticks must be declared here (before pop.replace) so the closure can
-		-- capture it as an upvalue; it is reset to 0 just before the eval loop.
+		-- Fix 6: max_stuck_s = longest time the agent stayed in the SAME GRID CELL
+		-- without moving to an adjacent cell.  Tracked by watching actor._cell.x/y
+		-- (not get_visited_count which also increments when revisiting old cells,
+		-- giving inflated stuck times of 14 s instead of the real ~6 s).
+		-- life_cell_x/y/tick reset at the start of each life (in pop.replace).
+		-- ticks must be declared here (before pop.replace) so the closure captures
+		-- it as an upvalue; it is reset to 0 just before the eval loop.
 		local max_stuck_ticks  = 0
-		local life_prev_cells  = 0
-		local life_last_tick   = 0   -- absolute tick of last new-cell event
+		local life_cell_x      = -1  -- cell.x at last position change
+		local life_cell_y      = -1  -- cell.y at last position change
+		local life_cell_tick   = 0   -- absolute tick of last position change
 		local ticks            = 0   -- upvalue for pop.replace closure
 
 		-- Override replace on the instance: re-inject same genome, no NEAT crossover.
@@ -233,9 +241,9 @@ local ok, err = xpcall(function()
 			lifetime_sum = lifetime_sum + (a:get_lifetime()      or 0.0)
 			pills_sum    = pills_sum    + (a._pills_caught        or 0)
 			ghosts_sum   = ghosts_sum   + (a._ghosts_caught       or 0)
-			-- Fix 3: measure stuck gap at end of life (last new cell → death).
+			-- Fix 6: measure stuck gap at end of life (last cell-move → death).
 			do
-				local gap = ticks - life_last_tick
+				local gap = ticks - life_cell_tick
 				if gap > max_stuck_ticks then max_stuck_ticks = gap end
 			end
 			genome_done = life_count >= eval_lives
@@ -256,9 +264,10 @@ local ok, err = xpcall(function()
 			a._fitness          = 0
 			a._life_count_done  = 0
 			a._life_fitness_sum = 0.0
-			-- Fix 3: reset per-life tracking for the new life that starts now.
-			life_prev_cells = 0
-			life_last_tick  = ticks
+			-- Fix 6: reset per-life cell tracking for the new life that starts now.
+			life_cell_x    = -1
+			life_cell_y    = -1
+			life_cell_tick = ticks
 		end
 
 		-- Inject genome for first life.
@@ -266,9 +275,10 @@ local ok, err = xpcall(function()
 		actor._fitness          = 0
 		actor._life_count_done  = 0
 		actor._life_fitness_sum = 0.0
-		-- Fix 3: initialise stuck-time tracking for the first life.
-		life_prev_cells = 0
-		life_last_tick  = 0
+		-- Fix 6: initialise cell tracking for the first life.
+		life_cell_x    = -1
+		life_cell_y    = -1
+		life_cell_tick = 0
 
 		-- Safety: 50000 ticks per life maximum (much more than any real game needs).
 		local max_ticks = eval_lives * 50000
@@ -276,18 +286,20 @@ local ok, err = xpcall(function()
 		while not genome_done and ticks < max_ticks do
 			extinction.update(dt)
 			ticks = ticks + 1
-			-- Fix 3: track time between consecutive new-cell visits.
-			local cv = actor:get_visited_count()
-			if cv > life_prev_cells then
-				local gap = ticks - life_last_tick
+			-- Fix 6: track time in the same grid cell (not time without new cell).
+			local cx = actor._cell.x
+			local cy = actor._cell.y
+			if cx ~= life_cell_x or cy ~= life_cell_y then
+				local gap = ticks - life_cell_tick
 				if gap > max_stuck_ticks then max_stuck_ticks = gap end
-				life_prev_cells = cv
-				life_last_tick  = ticks
+				life_cell_x    = cx
+				life_cell_y    = cy
+				life_cell_tick = ticks
 			end
 		end
-		-- Fix 3: final gap from last new cell to end of last life.
+		-- Fix 6: final gap from last cell-move to end of last life.
 		do
-			local gap = ticks - life_last_tick
+			local gap = ticks - life_cell_tick
 			if gap > max_stuck_ticks then max_stuck_ticks = gap end
 		end
 

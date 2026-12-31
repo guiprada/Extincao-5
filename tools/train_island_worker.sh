@@ -26,25 +26,31 @@ export RUNS_SEED_MAX=$(( ISLAND_ID * 300000 ))
 # (1–900 000) so eval dirs don't collide and prune_runs_dir never touches them.
 export EVAL_SEED=$(( 950000 + ISLAND_ID ))
 
-# Per-island comparison seeds (10 seeds, evenly spaced within island's training
-# range). Different from gate seeds (999001–999100) and from other islands'
-# seeds, so compare_populations never creates runs/ dirs outside own range.
-# Guards allow test harnesses to set COMPARE_SEEDS="11111 22222" before sourcing
-# and have it respected (bug fix: island worker was unconditionally overwriting).
-_seed_range=$(( RUNS_SEED_MAX - RUNS_SEED_MIN + 1 ))
+# COMPARE_SEEDS: 10 seeds in a dedicated per-island block outside all training
+# ranges (1–900000) and outside the publish gate (999001–999100).  Placing
+# seeds inside the training range caused compare_populations to delete the
+# just-trained round directory when a comparison seed matched a training seed.
+#   Island 1: 900001–900010
+#   Island 2: 900011–900020
+#   Island 3: 900021–900030
+# Guards allow test harnesses to set COMPARE_SEEDS="11111 22222" before sourcing.
 if [ -z "${COMPARE_SEEDS:-}" ]; then
-    _seed_step=$(( _seed_range / 11 ))
+    _cs_base=$(( 900000 + (ISLAND_ID - 1) * 10 ))
     export COMPARE_SEEDS=""
     for _si in 1 2 3 4 5 6 7 8 9 10; do
-        export COMPARE_SEEDS="${COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * _seed_step )) "
+        COMPARE_SEEDS="${COMPARE_SEEDS}$(( _cs_base + _si )) "
     done
     COMPARE_SEEDS="${COMPARE_SEEDS% }"
 fi
-# 100 seeds for full-arena comparison, evenly spaced in island's range.
+# FULL_COMPARE_SEEDS: 100 seeds in a dedicated per-island block.
+#   Island 1: 900101–900200
+#   Island 2: 900201–900300
+#   Island 3: 900301–900400
 if [ -z "${FULL_COMPARE_SEEDS:-}" ]; then
+    _fcs_base=$(( 900100 + (ISLAND_ID - 1) * 100 ))
     export FULL_COMPARE_SEEDS=""
     for _si in $(seq 1 100); do
-        export FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * (_seed_range / 101) )) "
+        FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS}$(( _fcs_base + _si )) "
     done
     FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS% }"
 fi
@@ -52,7 +58,7 @@ fi
 export EVAL_SEEDS="${EVAL_SEEDS:-$COMPARE_SEEDS}"
 # Pre-screen seeds: same as comparison seeds (quick 10-seed check before lock).
 export PRE_SCREEN_SEEDS="${PRE_SCREEN_SEEDS:-$COMPARE_SEEDS}"
-unset _seed_range _si
+unset _cs_base _fcs_base _si
 
 # Stagnation state: full-arena rounds without improvement.
 STAGNATION_BEST_FILE="${SKILLS_DIR}/full_arena/stagnation_best.txt"
@@ -84,9 +90,29 @@ fi
 set --
 source "$(dirname "${BASH_SOURCE[0]}")/train_skills.sh"
 
+# ─── Helper: archive best genomes before resetting island ──────────────────
+
+_archive_before_reset() {
+    local ts; ts=$(date +"%Y%m%d_%H%M%S")
+    local arc_dir; arc_dir="$(dirname "${SKILLS_DIR}")/island_${ISLAND_ID}_archive/${ts}_fa_stag${ISLAND_FA_STAGNATION}"
+    mkdir -p "$arc_dir"
+    local saved=0
+    for _ask in full_arena skill_movement skill_unstuck skill_pill_search \
+                skill_ghost_evasion skill_ghost_hunt; do
+        if [ -f "${SKILLS_DIR}/${_ask}/best/population.lua" ]; then
+            cp -r "${SKILLS_DIR}/${_ask}/best" "${arc_dir}/${_ask}_best"
+            saved=$(( saved + 1 ))
+        fi
+    done
+    printf "fa_stagnation=%s\ntimestamp=%s\n" "$ISLAND_FA_STAGNATION" "$ts" \
+        > "${arc_dir}/note.txt"
+    echo "[island ${ISLAND_ID}] $(stamp)  archived ${saved} best dir(s) → ${arc_dir}"
+}
+
 # ─── Helper: reset this island to a fresh random population ───────────────
 
 reset_island() {
+    _archive_before_reset
     echo "[island ${ISLAND_ID}] $(stamp)  resetting (fa_stagnation=${ISLAND_FA_STAGNATION})"
     for SK in skill_movement skill_unstuck skill_pill_search \
               skill_ghost_evasion skill_ghost_hunt full_arena; do

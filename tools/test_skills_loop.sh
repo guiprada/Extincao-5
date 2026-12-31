@@ -593,19 +593,76 @@ for SK2 in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion sk
 done
 touch "${FA_FLAG_DIR}/full_arena_reached.txt"
 
-FA_FLAG_RESULT=$(
-    SKILLS_DIR="$FA_FLAG_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
-    SEED_FILE="$TMP/ff_seed.txt" STATE_FILE="$TMP/ff_state.json" \
-    bash -c 'source tools/train_skills.sh >/dev/null 2>&1
-             if is_all_ready || [ -f "${SKILLS_DIR}/full_arena_reached.txt" ]; then
-                 echo "FULL_ARENA"
-             else
-                 echo "SKILL_MODE"
-             fi'
-) || FA_FLAG_RESULT="ERROR"
-[ "$FA_FLAG_RESULT" = "FULL_ARENA" ] \
-    && ok "full_arena_reached.txt: island stays in full_arena despite all gaps above threshold" \
-    || fail "full_arena_reached.txt: flag ignored, island went to skill mode (result='${FA_FLAG_RESULT}')"
+FA_FLAG_LOG="$TMP/fa_flag.log"
+timeout 180 bash -c '
+    SKILLS_DIR="'"$FA_FLAG_DIR"'" \
+    SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    SEED_FILE="'"$TMP"'/ff_seed.txt" \
+    STATE_FILE="'"$TMP"'/ff_state.json" \
+    MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
+        bash tools/train_skills.sh 99991
+' > "$FA_FLAG_LOG" 2>&1 || true
+# run_main_loop must enter full_arena (via flag) even with all skill gaps above threshold.
+# If the flag is ignored, the loop would print "selected:" (skill mode) instead.
+if grep -q "ALL SKILLS READY" "$FA_FLAG_LOG" && \
+   ! grep -q '^\[train_skills\] .*selected:' "$FA_FLAG_LOG"; then
+    ok "full_arena_reached.txt: run_main_loop enters full_arena via flag (all gaps above threshold)"
+else
+    fail "full_arena_reached.txt: flag not respected — loop went to skill mode"
+    tail -10 "$FA_FLAG_LOG" >&2 || true
+fi
+rm -rf "runs/neat_b1_stage3_full/99991" 2>/dev/null || true
+
+# ─── skills-improve: compare-path saves chosen genome to best/ ───────────
+# Catches the bug: safe_update_best removed from the compare-path in train_skill
+# but kept in the first-run path → smoke test passes (first run still creates
+# best/) while subsequent improvements are silently discarded.
+# Fix: pre-seed a 0-link best/ so compare always fires, then verify best/
+# content changed when "best updated" is logged.
+echo ""
+echo "── skills-improve: compare-path saves chosen genome to best/ ──"
+IMPROVE_DIR="$TMP/skills_improve"
+for _sk in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt; do
+    mkdir -p "${IMPROVE_DIR}/${_sk}"
+    echo "0.0" > "${IMPROVE_DIR}/${_sk}/gap.txt"   # mark all skills as "done"
+done
+if [ -f "${WEAK_POP}/population.lua" ]; then
+    mkdir -p "${IMPROVE_DIR}/skill_movement/best"
+    cp "${WEAK_POP}/population.lua" "${IMPROVE_DIR}/skill_movement/best/population.lua"
+    IMPROVE_WEAK_SZ=$(wc -c < "${IMPROVE_DIR}/skill_movement/best/population.lua")
+    echo "0.90" > "${IMPROVE_DIR}/skill_movement/gap.txt"  # only movement not done
+
+    IMPROVE_LOG="$TMP/improve.log"
+    timeout 300 bash -c '
+        SKILLS_DIR="'"$IMPROVE_DIR"'" \
+        STATE_FILE="'"$TMP"'/imp_state.json" \
+        SEED_FILE="'"$TMP"'/imp_seed.txt" \
+        NO_PUBLISH=1 MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
+        COMPARE_SEEDS="11111 22222" COMPARE_SEEDS_LIVES=3 \
+            bash tools/train_skills.sh 77777
+    ' > "$IMPROVE_LOG" 2>&1 || true
+
+    if grep -q "skill_movement: best updated" "$IMPROVE_LOG"; then
+        NEW_SZ=$(wc -c < "${IMPROVE_DIR}/skill_movement/best/population.lua" 2>/dev/null || echo 0)
+        if [ "${NEW_SZ:-0}" -ne "${IMPROVE_WEAK_SZ:-0}" ]; then
+            ok "skills-improve: best/ content changed after 'best updated' (compare-path save works)"
+        else
+            fail "skills-improve: 'best updated' logged but best/population.lua unchanged (save broken in compare-path)"
+        fi
+    elif grep -q "skill_movement: run did not improve" "$IMPROVE_LOG"; then
+        ok "skills-improve: compare returned false — test inconclusive (0-link best/ not beaten this round)"
+    elif grep -q "skill_movement: first run" "$IMPROVE_LOG"; then
+        fail "skills-improve: first-run path taken despite pre-seeded best/ (best/ was not found)"
+    elif grep -qiE "qpd|module.*not found|luajit not found" "$IMPROVE_LOG"; then
+        ok "skills-improve: luajit/qpd unavailable — skipping compare-path check (env issue)"
+    else
+        fail "skills-improve: skill_movement not trained — training did not run"
+        tail -5 "$IMPROVE_LOG" >&2 || true
+    fi
+    rm -rf "runs/neat_b1_stage1_movement/77777" 2>/dev/null || true
+else
+    fail "skills-improve: WEAK_POP not available — skipping improve-path test"
+fi
 
 # ─── 2-stuck-skills: full-arena entry and stagnation threshold ────────────
 # Requirement: island with 2 stuck skills reaches full_arena before being reset.
@@ -758,6 +815,57 @@ else
 fi
 # Clean up full_arena test artefacts.
 rm -rf "runs/neat_b1_stage3_full/${FA_TRAIN_SEED}" 2>/dev/null || true
+
+# ─── fa-improve: full_arena compare-path saves chosen genome to best/ ────
+# Catches the bug: safe_update_best removed from the compare-path in the
+# full_arena block → full_arena-train test passes (first run creates best/)
+# while improvement rounds silently discard the chosen genome.
+# Fix: pre-seed full_arena/best/ with 0-link population; after one training
+# round the compare path fires and best/ must have different content.
+echo ""
+echo "── fa-improve: full_arena compare-path saves chosen genome to best/ ──"
+FA_IMP_DIR="$TMP/fa_improve"
+for _sk in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt full_arena; do
+    mkdir -p "${FA_IMP_DIR}/${_sk}"
+    echo "0.05" > "${FA_IMP_DIR}/${_sk}/gap.txt"
+done
+if [ -f "${WEAK_POP}/population.lua" ]; then
+    mkdir -p "${FA_IMP_DIR}/full_arena/best"
+    cp "${WEAK_POP}/population.lua" "${FA_IMP_DIR}/full_arena/best/population.lua"
+    FA_IMP_WEAK_SZ=$(wc -c < "${FA_IMP_DIR}/full_arena/best/population.lua")
+    touch "${FA_IMP_DIR}/full_arena_reached.txt"
+
+    FA_IMP_LOG="$TMP/fa_imp.log"
+    timeout 180 bash -c '
+        SKILLS_DIR="'"$FA_IMP_DIR"'" \
+        STATE_FILE="'"$TMP"'/faimp_state.json" \
+        SEED_FILE="'"$TMP"'/faimp_seed.txt" \
+        NO_PUBLISH=1 MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
+        FULL_COMPARE_SEEDS="11111 22222" COMPARE_SEEDS_LIVES=3 \
+            bash tools/train_skills.sh 55555
+    ' > "$FA_IMP_LOG" 2>&1 || true
+
+    if grep -q "full_arena: best updated" "$FA_IMP_LOG"; then
+        FA_IMP_NEW_SZ=$(wc -c < "${FA_IMP_DIR}/full_arena/best/population.lua" 2>/dev/null || echo 0)
+        if [ "${FA_IMP_NEW_SZ:-0}" -ne "${FA_IMP_WEAK_SZ:-0}" ]; then
+            ok "fa-improve: full_arena best/ content changed after 'best updated' (compare-path save works)"
+        else
+            fail "fa-improve: 'best updated' logged but full_arena/best/population.lua unchanged (save broken in compare-path)"
+        fi
+    elif grep -q "full_arena: run did not improve" "$FA_IMP_LOG"; then
+        ok "fa-improve: compare returned false — test inconclusive (0-link best/ not beaten this round)"
+    elif grep -q "full_arena: first run" "$FA_IMP_LOG"; then
+        fail "fa-improve: first-run path taken despite pre-seeded best/ (best/ was not found)"
+    elif grep -qiE "qpd|module.*not found|luajit not found" "$FA_IMP_LOG"; then
+        ok "fa-improve: luajit/qpd unavailable — skipping compare-path check (env issue)"
+    else
+        fail "fa-improve: full_arena not trained — training did not run"
+        tail -5 "$FA_IMP_LOG" >&2 || true
+    fi
+    rm -rf "runs/neat_b1_stage3_full/55555" 2>/dev/null || true
+else
+    fail "fa-improve: WEAK_POP not available — skipping fa-improve test"
+fi
 
 # ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
 echo ""

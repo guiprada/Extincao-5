@@ -37,7 +37,7 @@ Type=simple
 User=CHANGE_ME
 WorkingDirectory=/home/CHANGE_ME/Extincao-5
 
-ExecStart=/bin/bash tools/train_islands.sh
+ExecStart=/bin/bash -c "exec bash tools/train_islands.sh 2>&1 | grep --line-buffered -E 'selected:|best updated|first run|ALL SKILLS READY|resetting|fa_stagnation|publish|pre-screen|deploy|WARN|ERROR|exited|started'"
 
 RestartSec=60
 Restart=always

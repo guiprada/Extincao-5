@@ -323,6 +323,56 @@ else
     fail "pubgate: could not build test population (result='${PUBGATE_RESULT}')"
 fi
 
+# ─── New: compare_populations must accept clearly better genome ──────────────
+# This test verifies that _eval_rank correctly passes the genome path out of
+# the $() subshell via COMPARE_EVAL_GENOME_FILE.  With margin=-1.0 any genome
+# that scores > 0 beats the bar (required = mean_a * 0 = 0).
+# If COMPARE_EVAL_GENOME_FILE is broken, best_genome_b="" → "no valid candidates"
+# → returns 1 → this test FAILs — it would have caught the original bug.
+echo ""
+echo "── genome selection acceptance test ──"
+ACCEPT_DIR="$TMP/accept"
+mkdir -p "${ACCEPT_DIR}/skill_ghost_evasion"
+ACCEPT_POP="$TMP/acpop"; mkdir -p "$ACCEPT_POP"
+ACCEPT_RESULT="skip"
+if luajit tools/genome_to_pop.lua \
+      web/extinction/champions/b1_stage2_evasion_from_s22/genome.json \
+      "$ACCEPT_POP" 1.0 >/dev/null 2>&1; then
+    ACCEPT_RESULT=$(
+        SKILLS_DIR="$ACCEPT_DIR" \
+        STATE_FILE="$TMP/ac_state.json" \
+        SEED_FILE="$TMP/ac_seed.txt" \
+        COMPARE_SEEDS="31415" \
+        COMPARE_SEEDS_LIVES=5 \
+        COMPARE_TOP_N=1 \
+        NO_PUBLISH=1 \
+        bash -c '
+            source tools/train_skills.sh >/dev/null 2>&1
+            if compare_populations \
+                   "'"$ACCEPT_POP"'/population.lua" \
+                   "'"$ACCEPT_POP"'/population.lua" \
+                   "skill_ghost_evasion" "31415" "-1.0" >/dev/null 2>&1; then
+                echo "PASS"
+            else
+                echo "FAIL"
+            fi
+        '
+    ) || ACCEPT_RESULT="skip"
+fi
+if [ "$ACCEPT_RESULT" = "PASS" ]; then
+    ok "acceptance: compare_populations returns 0 when margin=-1.0 (genome path extracted correctly)"
+elif [ "$ACCEPT_RESULT" = "FAIL" ]; then
+    fail "acceptance: compare_populations returned 1 with margin=-1.0 — genome path lost (COMPARE_EVAL_GENOME_FILE broken)"
+else
+    fail "acceptance: could not build test population (result='${ACCEPT_RESULT}')"
+fi
+
+# Clean up acceptance test runs/ artefacts.
+rm -rf \
+    "runs/neat_b1_stage2_evasion/31415" \
+    "runs/neat_b1_stage2_evasion/950000" \
+    2>/dev/null || true
+
 # ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
 echo ""
 echo "── island smoke test: 3 islands × 1 round ──"

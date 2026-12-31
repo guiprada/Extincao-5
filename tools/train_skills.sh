@@ -113,7 +113,11 @@ FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS:-31415 92653 58979 32384 62643 38327 95
 FULL_COMPARE_MARGIN="${FULL_COMPARE_MARGIN:-0.10}"
 # Publish gate: use the full 100-seed pi-digits set and 10% margin.
 # This makes it ~100x harder to pass by luck compared to 10-seed/7%.
-PUB_GATE_SEEDS="${PUB_GATE_SEEDS:-$FULL_COMPARE_SEEDS}"
+# Gate seeds are in a dedicated range (999001–999100) outside all island training
+# ranges (1–900 000) so prune_runs_dir never touches them while they are live.
+# They do NOT overlap with the per-island COMPARE_SEEDS, eliminating the ~12 %
+# false-pass rate that occurred when the same 10 seeds were used for both.
+PUB_GATE_SEEDS="${PUB_GATE_SEEDS:-999001 999002 999003 999004 999005 999006 999007 999008 999009 999010 999011 999012 999013 999014 999015 999016 999017 999018 999019 999020 999021 999022 999023 999024 999025 999026 999027 999028 999029 999030 999031 999032 999033 999034 999035 999036 999037 999038 999039 999040 999041 999042 999043 999044 999045 999046 999047 999048 999049 999050 999051 999052 999053 999054 999055 999056 999057 999058 999059 999060 999061 999062 999063 999064 999065 999066 999067 999068 999069 999070 999071 999072 999073 999074 999075 999076 999077 999078 999079 999080 999081 999082 999083 999084 999085 999086 999087 999088 999089 999090 999091 999092 999093 999094 999095 999096 999097 999098 999099 999100}"
 PUB_GATE_MARGIN="${PUB_GATE_MARGIN:-0.10}"
 PUB_GATE_LIVES="${PUB_GATE_LIVES:-$COMPARE_SEEDS_LIVES}"
 # Publish lock: serialise concurrent island workers around ranking.json writes.
@@ -132,7 +136,7 @@ SEED_GENOME_PATH="${SEED_GENOME_PATH:-}"
 # Reference specialist targets for gap calculations (skill-specific arenas).
 SPEC_MOVEMENT_CELLS="30"      # cells/life target for no-ghost arena
 SPEC_UNSTUCK_CELLS="25"       # cells/life target (oscillation fix — unique cells)
-SPEC_GHOST_LIFETIME="0.60"    # specialist arena has no pills; gap<0.30 needs 0.42s
+SPEC_GHOST_LIFETIME="0.35"    # specialist arena has no pills; gap<0.30 needs 0.245s
 SPEC_PILL_PER_LIFE="0.70"     # no-ghost arena; gap<0.30 needs 0.49/life
 SPEC_GHOST_PER_LIFE="1.0"     # ghosts/life target for ghost-hunt arena
 
@@ -147,6 +151,11 @@ RUN="nice -n 19 ionice -c 3 luajit"
 RUNS_BASE="${RUNS_BASE:-runs}"
 RUNS_SEED_MIN="${RUNS_SEED_MIN:-0}"
 RUNS_SEED_MAX="${RUNS_SEED_MAX:-999999}"
+# Fixed seed for unseeded eval calls (gap estimation, ranking eval).
+# Each island worker overrides this to a unique value (950001, 950002, 950003)
+# so concurrent islands never create the same eval dir. Output is deleted
+# immediately after use to prevent disk accumulation (timestamp-dir leak).
+EVAL_SEED="${EVAL_SEED:-950000}"
 
 mkdir -p "$SKILLS_DIR" "$(dirname "$STATE_FILE")" "$(dirname "$RANKING")"
 mkdir -p "${SKILLS_DIR}/full_arena"
@@ -446,11 +455,14 @@ parse_metric() {
 # Bug 3 fix: fitness always comes from eval_top — never from population.lua.
 eval_population() {
     local pop_path="$1" skill="$2" n="$3" lives="$4"
-    local confs tmp_dir log line f
+    local confs tmp_dir log line f _ep_runs_sub
     confs=$(skill_conf "$skill")
+    _ep_runs_sub=$(skill_runs_dir "$skill")
     tmp_dir=$(mktemp -d "${SKILLS_DIR}/${skill}/qe_XXXXXX")
-    log=$(luajit tools/eval_top.lua "$pop_path" "$n" "$lives" "$tmp_dir" $confs 2>&1) || true
+    log=$(luajit tools/eval_top.lua "$pop_path" "$n" "$lives" "$tmp_dir" \
+              --seed "$EVAL_SEED" $confs 2>&1) || true
     rm -rf "$tmp_dir"
+    rm -rf "${RUNS_BASE}/${_ep_runs_sub}/${EVAL_SEED}" 2>/dev/null || true
     line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
     f=$(parse_metric "$line" "eval_fitness")
     echo "${f:-0}"
@@ -599,12 +611,14 @@ eval_skill() {
     local best_dir="${SKILLS_DIR}/${skill}/best"
     [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] || return 0
 
-    local confs tmp_dir log best_line
+    local confs tmp_dir log best_line _es_runs_sub
     confs=$(skill_conf "$skill")
+    _es_runs_sub=$(skill_runs_dir "$skill")
     tmp_dir=$(mktemp -d "${SKILLS_DIR}/${skill}/eval_XXXXXX")
     log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
-              "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES" "$tmp_dir" $confs 2>&1) || true
+              "$EVAL_QUICK_N" "$EVAL_QUICK_LIVES" "$tmp_dir" --seed "$EVAL_SEED" $confs 2>&1) || true
     rm -rf "$tmp_dir"
+    rm -rf "${RUNS_BASE}/${_es_runs_sub}/${EVAL_SEED}" 2>/dev/null || true
 
     best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
     [ -n "$best_line" ] || return 0
@@ -767,6 +781,9 @@ run_page_tests() {
 # If the site champion file is absent, allows the publish unconditionally.
 is_better_than_site_champion() {
     local pop_path="$1" skill="$2"
+    local seeds_list="${3:-$PUB_GATE_SEEDS}"
+    local cmp_margin="${4:-$PUB_GATE_MARGIN}"
+    local cmp_lives="${5:-$PUB_GATE_LIVES}"
     local site_champ="web/extinction/champion/genome.json"
     if [ ! -f "$site_champ" ]; then
         echo "[train_skills] no site champion file — skipping champion gate"
@@ -774,7 +791,7 @@ is_better_than_site_champion() {
     fi
 
     local runs_sub; runs_sub=$(skill_runs_dir "full_arena")
-    local seeds_arr=($PUB_GATE_SEEDS)
+    local seeds_arr=($seeds_list)
     local n=${#seeds_arr[@]}
 
     # Build a 1-genome population from the site champion.
@@ -793,10 +810,10 @@ is_better_than_site_champion() {
     for sv in "${seeds_arr[@]}"; do
         ta_new=$(mktemp -d "${SKILLS_DIR}/${skill}/sgn_XXXXXX")
         ta_sc=$(mktemp -d "${SKILLS_DIR}/${skill}/sgs_XXXXXX")
-        line_new=$(luajit tools/eval_top.lua "$pop_path" 1 "$PUB_GATE_LIVES" \
+        line_new=$(luajit tools/eval_top.lua "$pop_path" 1 "$cmp_lives" \
                        "$ta_new" --seed "$sv" $FULL_EVAL_CONFS 2>&1 \
                    | grep '^\[eval_top\] best' | head -1) || true
-        line_sc=$(luajit tools/eval_top.lua "${sc_tmp}/population.lua" 1 "$PUB_GATE_LIVES" \
+        line_sc=$(luajit tools/eval_top.lua "${sc_tmp}/population.lua" 1 "$cmp_lives" \
                       "$ta_sc" --seed "$sv" $FULL_EVAL_CONFS 2>&1 \
                   | grep '^\[eval_top\] best' | head -1) || true
         rm -rf "$ta_new" "$ta_sc"
@@ -811,8 +828,8 @@ is_better_than_site_champion() {
     local mean_new mean_sc required
     mean_new=$(awk "BEGIN { printf \"%.4f\", $sum_new / $n }")
     mean_sc=$(awk "BEGIN { printf \"%.4f\", $sum_sc / $n }")
-    required=$(awk "BEGIN { printf \"%.4f\", $mean_sc * (1 + $PUB_GATE_MARGIN) }")
-    echo "[train_skills] $(stamp)  publish gate: mean_new=${mean_new}  mean_site=${mean_sc}  required=${required}  (seeds=${n} margin=${PUB_GATE_MARGIN})"
+    required=$(awk "BEGIN { printf \"%.4f\", $mean_sc * (1 + $cmp_margin) }")
+    echo "[train_skills] $(stamp)  publish gate: mean_new=${mean_new}  mean_site=${mean_sc}  required=${required}  (seeds=${n} margin=${cmp_margin})"
     float_gt "$mean_new" "$required"
 }
 
@@ -830,6 +847,22 @@ publish_best() {
     fi
 
     local skill="$1"
+    local best_dir="${SKILLS_DIR}/${skill}/best"
+    [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] || return 1
+
+    # Quick pre-screen before the publish lock (10 seeds, island-local range).
+    # Avoids a 27 s full-gate eval for every island that has a weak candidate.
+    # Uses PRE_SCREEN_SEEDS (set by island workers to their own COMPARE_SEEDS);
+    # skipped when empty (default single-script mode) or no site champion yet.
+    if [ -n "${PRE_SCREEN_SEEDS:-}" ] && [ -f "web/extinction/champion/genome.json" ]; then
+        if ! is_better_than_site_champion "${best_dir}/population.lua" "$skill" \
+               "$PRE_SCREEN_SEEDS" "$COMPARE_MARGIN" "$COMPARE_SEEDS_LIVES"; then
+            echo "[train_skills] $(stamp)  pre-screen: candidate not better than champion — skipping publish for ${skill}"
+            return 0
+        fi
+        echo "[train_skills] $(stamp)  pre-screen passed — running full gate under lock"
+    fi
+
     # Serialise concurrent island workers: ranking.json, champion dirs, page
     # tests, and deploy must not run simultaneously across islands.
     (
@@ -850,8 +883,10 @@ publish_best() {
         echo "[train_skills] $(stamp)  publish ${skill}: full-game eval (${EVAL_TOP_N}x${EVAL_LIVES} lives)"
         local log best_line fitness cells lifetime pills ghosts max_stuck
         log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
-                  "$EVAL_TOP_N" "$EVAL_LIVES" "$pub_dir" $FULL_EVAL_CONFS 2>&1) || true
+                  "$EVAL_TOP_N" "$EVAL_LIVES" "$pub_dir" \
+                  --seed "${EVAL_SEED:-950000}" $FULL_EVAL_CONFS 2>&1) || true
         echo "$log" | tail -4
+        rm -rf "${RUNS_BASE}/$(skill_runs_dir "full_arena")/${EVAL_SEED:-950000}" 2>/dev/null || true
 
         best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
         fitness=$(parse_metric "$best_line" "eval_fitness")
@@ -1070,6 +1105,9 @@ while true; do
                     safe_update_best "full_arena" "$local_run_out"
                 fi
                 set_best "full_arena" "${local_est:-0}"
+                # Increment save counter for island stagnation detection.
+                _scount=$(( $(cat "${SKILLS_DIR}/full_arena/saved_count.txt" 2>/dev/null || echo 0) + 1 ))
+                echo "$_scount" > "${SKILLS_DIR}/full_arena/saved_count.txt"
                 publish_best "full_arena" || true
             # Bug 1 fix: full-arena comparison uses 100 seeds + 10% margin;
             # saves the specifically chosen genome (not the full run).
@@ -1086,6 +1124,9 @@ while true; do
                 rm -rf "$fa_newbest_tmp"
                 set_best "full_arena" "$COMPARE_LAST_NEW_MEAN"
                 echo "[train_skills] $(stamp)  full_arena: best updated  ${COMPARE_LAST_NEW_MEAN}"
+                # Increment save counter for island stagnation detection.
+                _scount=$(( $(cat "${SKILLS_DIR}/full_arena/saved_count.txt" 2>/dev/null || echo 0) + 1 ))
+                echo "$_scount" > "${SKILLS_DIR}/full_arena/saved_count.txt"
                 publish_best "full_arena" || true
             else
                 echo "[train_skills] $(stamp)  full_arena: run did not improve  (margin=${FULL_COMPARE_MARGIN})"

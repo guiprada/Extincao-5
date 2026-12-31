@@ -21,6 +21,32 @@ export SEED_FILE="${SEED_FILE:-${SKILLS_DIR}/seed.txt}"
 export RUNS_SEED_MIN=$(( (ISLAND_ID - 1) * 300000 + 1 ))
 export RUNS_SEED_MAX=$(( ISLAND_ID * 300000 ))
 
+# Per-island eval seed for unseeded evals (gap estimation, ranking eval).
+# Unique per island (950001/950002/950003) and outside all island training ranges
+# (1–900 000) so eval dirs don't collide and prune_runs_dir never touches them.
+export EVAL_SEED=$(( 950000 + ISLAND_ID ))
+
+# Per-island comparison seeds (10 seeds, evenly spaced within island's training
+# range). Different from gate seeds (999001–999100) and from other islands'
+# seeds, so compare_populations never creates runs/ dirs outside own range.
+_seed_range=$(( RUNS_SEED_MAX - RUNS_SEED_MIN + 1 ))
+_seed_step=$(( _seed_range / 11 ))
+_seed_base=$(( RUNS_SEED_MIN + _seed_step ))
+export COMPARE_SEEDS=""
+for _si in 1 2 3 4 5 6 7 8 9 10; do
+    export COMPARE_SEEDS="${COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * _seed_step )) "
+done
+COMPARE_SEEDS="${COMPARE_SEEDS% }"
+# 100 seeds for full-arena comparison, evenly spaced in island's range.
+export FULL_COMPARE_SEEDS=""
+for _si in $(seq 1 100); do
+    export FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS}$(( RUNS_SEED_MIN + _si * (_seed_range / 101) )) "
+done
+FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS% }"
+# Pre-screen seeds: same as comparison seeds (quick 10-seed check before lock).
+export PRE_SCREEN_SEEDS="$COMPARE_SEEDS"
+unset _seed_range _seed_step _seed_base _si
+
 # Stagnation state: full-arena rounds without improvement.
 STAGNATION_BEST_FILE="${SKILLS_DIR}/full_arena/stagnation_best.txt"
 ISLAND_FA_STAGNATION=0
@@ -109,20 +135,23 @@ on_after_skill_round() {
 
 on_after_full_arena_round() {
     local pop_file="${1:-}"
-    local cur_score
-    cur_score=$(get_best "full_arena")
+    # Use saved_count (incremented only when best/ is actually replaced) rather
+    # than the measured score, which varies 94–178 for the same genome due to
+    # randomness and would falsely reset the stagnation counter.
+    local cur_count
+    cur_count=$(cat "${SKILLS_DIR}/full_arena/saved_count.txt" 2>/dev/null || echo 0)
 
     if [ -f "$STAGNATION_BEST_FILE" ]; then
-        local prev_score
-        prev_score=$(cat "$STAGNATION_BEST_FILE")
-        if float_gt "$cur_score" "$prev_score"; then
+        local prev_count
+        prev_count=$(cat "$STAGNATION_BEST_FILE")
+        if [ "$cur_count" != "$prev_count" ]; then
             ISLAND_FA_STAGNATION=0
-            echo "$cur_score" > "$STAGNATION_BEST_FILE"
+            echo "$cur_count" > "$STAGNATION_BEST_FILE"
         else
             ISLAND_FA_STAGNATION=$(( ISLAND_FA_STAGNATION + 1 ))
         fi
     else
-        echo "$cur_score" > "$STAGNATION_BEST_FILE"
+        echo "$cur_count" > "$STAGNATION_BEST_FILE"
         ISLAND_FA_STAGNATION=0
     fi
 

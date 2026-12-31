@@ -50,7 +50,7 @@ IOSchedulingPriority=7
 MemoryMax=1536M
 MemorySwapMax=0
 
-KillMode=process-group
+KillMode=control-group
 
 StandardOutput=journal
 StandardError=journal

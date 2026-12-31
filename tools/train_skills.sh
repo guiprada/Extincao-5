@@ -926,9 +926,15 @@ publish_best() {
     return 0
 }
 
-# ─── Source guard (unit tests may source this file to access functions) ───
-# When sourced (not invoked directly) return here so the main loop never runs.
-[[ "${BASH_SOURCE[0]}" != "${0}" ]] && return 0 2>/dev/null
+# ─── Island hook (overridden by train_island_worker.sh after sourcing) ────
+# Called after every full_arena round; island workers inject stagnation logic.
+on_after_full_arena_round() { :; }
+
+# ─── Main entry point (callable after sourcing) ───────────────────────────
+# Island workers source this file (functions only), then call run_main_loop()
+# with their own SKILLS_DIR/SEED_FILE set, and on_after_full_arena_round()
+# overridden for stagnation detection.
+run_main_loop() {
 
 # ─── Main loop ────────────────────────────────────────────────────────────
 CURRENT_MODE="skill"
@@ -1043,6 +1049,7 @@ while true; do
             fi
         fi
 
+        on_after_full_arena_round || true
         prune_skill_runs
         prune_runs_dir
     else
@@ -1084,3 +1091,11 @@ while true; do
         exit 0
     fi
 done
+} # end run_main_loop
+
+# ─── Source guard ─────────────────────────────────────────────────────────
+# When sourced (not invoked directly) return here; functions above remain
+# available to island workers that call run_main_loop() with their own env.
+[[ "${BASH_SOURCE[0]}" != "${0}" ]] && return 0 2>/dev/null
+
+run_main_loop

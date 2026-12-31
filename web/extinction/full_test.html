@@ -746,6 +746,10 @@ async function main() {
   //   Nobody may stand still for good: ghosts always move on, pills relocate.
   // ================================================================
   section('15. Live play does not freeze');
+  // trace.valid_cells is the 144 walkable cells that Lua's get_valid_cell() samples
+  // uniformly (qpd/grid.lua:93). game.js feeds the same array into _randomValidCell()
+  // so every pill respawn must land on one of these cells.
+  const vcSet = new Set(trace.valid_cells.map(c => c[0] + ',' + c[1]));
   for (const { name, ann, mobile } of champions) for (let n = 0; n < 10; n++) {
     const run = name + ' ' + n;
     const gs = new GameState(trace, ann);
@@ -759,7 +763,13 @@ async function main() {
       if (worst > 100) break;
       before = now;
       const pp = gs.pills.map(q => q.x + ',' + q.y).join(' ');
-      if (pillsBefore && pp !== pillsBefore) pillMoves++;
+      if (pillsBefore && pp !== pillsBefore) {
+        pillMoves++;
+        for (const q of gs.pills)
+          assert(vcSet.has(q.cellX + ',' + q.cellY),
+            'live run ' + run + ' tick ' + gs.tick + ': pill at cell (' +
+            q.cellX + ',' + q.cellY + ') not in Lua trace valid_cells');
+      }
       pillsBefore = pp;
       if (mobile && gs.player.isActive) {
         if (gs.player.direction === 'idle') playerIdleRun++;

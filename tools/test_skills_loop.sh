@@ -323,6 +323,68 @@ else
     fail "pubgate: could not build test population (result='${PUBGATE_RESULT}')"
 fi
 
+# ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
+echo ""
+echo "── island smoke test: 3 islands × 1 round ──"
+ISLAND_BASE="$TMP/islands"
+mkdir -p "$ISLAND_BASE"
+
+ISLAND_PIDS=()
+ISLAND_LOGS=()
+for i in 1 2 3; do
+    idir="${ISLAND_BASE}/island_${i}"
+    mkdir -p "$idir"
+    # Deterministic seeds well apart so islands don't start correlated.
+    echo $(( 100000 + i * 111111 )) > "${idir}/seed.txt"
+    ilog="$TMP/island_${i}.log"
+    ISLAND_LOGS+=("$ilog")
+    SKILLS_DIR="$idir" \
+    STATE_FILE="$idir/skill_status.json" \
+    SEED_FILE="$idir/seed.txt" \
+    NO_PUBLISH=1 \
+    COMPARE_SEEDS="11111 22222" \
+    COMPARE_SEEDS_LIVES=3 \
+    MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
+        timeout 480 bash tools/train_island_worker.sh "$i" > "$ilog" 2>&1 &
+    ISLAND_PIDS+=($!)
+    sleep 1  # stagger so timestamps differ
+done
+
+ISLAND_ALL_OK=true
+for i in 1 2 3; do
+    idx=$(( i - 1 ))
+    pid="${ISLAND_PIDS[$idx]}"
+    ilog="${ISLAND_LOGS[$idx]}"
+    if wait "$pid"; then
+        ok "island smoke: island ${i} exited 0"
+    else
+        EXIT_CODE=$?
+        echo "--- island ${i} log (last 20 lines) ---"
+        tail -20 "$ilog" >&2
+        fail "island smoke: island ${i} exited ${EXIT_CODE}"
+        ISLAND_ALL_OK=false
+    fi
+done
+
+if $ISLAND_ALL_OK; then
+    # Verify each island wrote some output.
+    for i in 1 2 3; do
+        ilog="${ISLAND_LOGS[$(( i - 1 ))]}"
+        if grep -q '^\[train_skills\] .*round.*done\|^\[island' "$ilog" 2>/dev/null; then
+            ok "island smoke: island ${i} produced expected log lines"
+        else
+            fail "island smoke: island ${i} log has no expected output"
+        fi
+    done
+
+    # Verify no island polluted training/islands/ outside $TMP.
+    if [ ! -d "training/islands" ] 2>/dev/null; then
+        ok "island smoke: training/islands/ not created outside temp"
+    else
+        fail "island smoke: training/islands/ created outside temp"
+    fi
+fi
+
 # ─── Summary ──────────────────────────────────────────────────────────────
 echo ""
 if [ "$FAIL" -eq 0 ]; then

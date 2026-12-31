@@ -1,0 +1,15 @@
+[Unit]
+Description=Extincao-5 island training (N=3 parallel NEAT populations)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/gui/Extincao-5
+ExecStart=/bin/bash tools/train_islands.sh
+Restart=on-failure
+RestartSec=30s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

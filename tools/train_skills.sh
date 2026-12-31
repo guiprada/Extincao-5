@@ -286,22 +286,41 @@ recover_best_dirs() {
     done
 }
 
-# Clean up stale temp dirs from previous crashed runs (publish_*, eval_*, qe_*, cmp_*).
-# Each ~1 MB; without cleanup they accumulate and waste disk.
+# Clean up stale temp dirs/files from previous crashed runs.
+# Patterns cover both old names (cmp_a_, cmp_b_) and new names from the
+# per-candidate comparison (_eval_rank, is_better_than_site_champion, etc.).
 cleanup_stale_dirs() {
-    local SK dir
+    local SK dir f
     for SK in skill_movement skill_unstuck skill_pill_search \
               skill_ghost_evasion skill_ghost_hunt full_arena; do
+        # Stale directories.
         for dir in \
             "${SKILLS_DIR}/${SK}/publish_"* \
             "${SKILLS_DIR}/${SK}/eval_"* \
             "${SKILLS_DIR}/${SK}/qe_"* \
             "${SKILLS_DIR}/${SK}/cmp_a_"* \
             "${SKILLS_DIR}/${SK}/cmp_b_"* \
-            "${SKILLS_DIR}/${SK}/bootstrap_"*; do
+            "${SKILLS_DIR}/${SK}/bootstrap_"* \
+            "${SKILLS_DIR}/${SK}/ep_"* \
+            "${SKILLS_DIR}/${SK}/cr_"* \
+            "${SKILLS_DIR}/${SK}/newbest_"* \
+            "${SKILLS_DIR}/${SK}/first_"* \
+            "${SKILLS_DIR}/${SK}/fp_"* \
+            "${SKILLS_DIR}/${SK}/sc_"* \
+            "${SKILLS_DIR}/${SK}/sgn_"* \
+            "${SKILLS_DIR}/${SK}/sgs_"*; do
             [ -d "$dir" ] || continue
             echo "[train_skills] cleaning stale temp dir: ${dir}"
             rm -rf "$dir"
+        done
+        # Stale temp genome files (flat .json files from _eval_rank and
+        # is_better_than_site_champion that survive a crash).
+        for f in \
+            "${SKILLS_DIR}/${SK}/cg_"*.json \
+            "${SKILLS_DIR}/${SK}/scg_"*.json; do
+            [ -f "$f" ] || continue
+            echo "[train_skills] cleaning stale temp file: ${f}"
+            rm -f "$f"
         done
     done
 }
@@ -473,7 +492,13 @@ _eval_rank() {
     done
     rm -rf "$ppop"
 
-    COMPARE_EVAL_GENOME="${gdir}/genome.json"
+    # Copy genome to a flat temp file and remove gdir so no empty dir is left.
+    local cg_tmp
+    cg_tmp=$(mktemp "${SKILLS_DIR}/${skill}/cg_XXXXXX.json")
+    cp "${gdir}/genome.json" "$cg_tmp" && rm -rf "$gdir" || {
+        rm -rf "$gdir"; COMPARE_EVAL_GENOME=""; return 1
+    }
+    COMPARE_EVAL_GENOME="$cg_tmp"
     awk "BEGIN { printf \"%.4f\", $sum / $n_seeds }"
 }
 
@@ -689,26 +714,14 @@ train_skill() {
 }
 
 # ─── Browser test gate ────────────────────────────────────────────────────
-# Bug 6 fix: full_test.html can fail occasionally due to pill respawn in the
-# same cell (a known game quirk, not a genome regression).  Retry each page up
-# to 3 times before declaring failure so a transient quirk cannot roll back a
-# genuine champion.
 run_page_tests() {
     echo "[train_skills] $(stamp)  running browser page tests"
-    local page pass ok=true
+    local page ok=true
     for page in test.html ghost_test.html full_test.html; do
-        pass=false
-        local attempt
-        for attempt in 1 2 3; do
-            if bash tools/anntest.sh "$page"; then
-                echo "[train_skills]   ${page}: PASS (attempt ${attempt})"
-                pass=true; break
-            else
-                echo "[train_skills]   ${page}: attempt ${attempt} failed" >&2
-            fi
-        done
-        if ! $pass; then
-            echo "[train_skills]   ${page}: FAIL (all 3 attempts)" >&2
+        if bash tools/anntest.sh "$page"; then
+            echo "[train_skills]   ${page}: PASS"
+        else
+            echo "[train_skills]   ${page}: FAIL" >&2
             ok=false
         fi
     done

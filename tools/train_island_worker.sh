@@ -138,9 +138,16 @@ on_after_skill_round() {
         else
             stag_count=$(( stag_count + 1 ))
             echo "${stag_count}:${cur_total}" > "$sf"
-            echo "[island ${ISLAND_ID}] skill_total_stagnation=${stag_count} (total_saves=${cur_total})"
-            if [ "$stag_count" -ge 15 ]; then
-                echo "[island ${ISLAND_ID}] $(stamp)  no skill improved for ${stag_count} rounds — resetting island"
+            # Dynamic limit: each stuck skill (gap above target, not yet at round
+            # limit) needs up to SKILL_ROUND_LIMIT rounds before it can unblock
+            # the full-arena transition.  Reset only after all stuck skills have
+            # had their chance → threshold = max(15, N_not_done × SKILL_ROUND_LIMIT).
+            local not_done; not_done=$(_count_skills_not_done)
+            local stag_limit=$(( not_done * ${SKILL_ROUND_LIMIT:-10} ))
+            [ "$stag_limit" -lt 15 ] && stag_limit=15
+            echo "[island ${ISLAND_ID}] skill_total_stagnation=${stag_count}/${stag_limit} (not_done=${not_done} total_saves=${cur_total})"
+            if [ "$stag_count" -ge "$stag_limit" ]; then
+                echo "[island ${ISLAND_ID}] $(stamp)  no skill improved for ${stag_count} rounds (limit=${stag_limit}) — resetting island"
                 reset_island
             fi
         fi

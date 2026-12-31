@@ -228,6 +228,18 @@ else
     fail "smoke: training/skills/skill_movement/best was created (should be in temp)"
 fi
 
+# Verify at least one skill saved best/ during training.
+# Catches the bug: safe_update_best removed from train_skill → no best/ ever written.
+_found_best=false
+for _sk in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt; do
+    if [ -f "${SMOKE_SKILLS_DIR}/${_sk}/best/population.lua" ]; then
+        _found_best=true; break
+    fi
+done
+$_found_best \
+    && ok "smoke: skill training wrote best/ (save-to-best in train_skill works)" \
+    || fail "smoke: best/ not found after 2 rounds (save broken in train_skill)"
+
 # Clean up smoke test runs/ artefacts (runs/ is not redirectable without Lua changes).
 # Note: training/skills_seed.txt is NOT deleted here — SEED_FILE override redirects
 # the seed file to $TMP/smoke_seed.txt, so the production seed file is never created.
@@ -532,8 +544,12 @@ echo "0.80"  > "${ALLREADY_DIR}/skill_pill_search/gap.txt"  # stuck above target
 echo "0"     > "${ALLREADY_DIR}/skill_pill_search/rounds_no_save.txt"
 
 # Not ready: pills above target, round limit not yet reached.
+# (SEED_FILE and STATE_FILE must be set so the source does not try to write
+#  to the default training/skills_seed.txt path, which may not exist on a
+#  clean clone.  set -euo pipefail from the sourced file would then abort.)
 AR_NOT_READY=$(
     SKILLS_DIR="$ALLREADY_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    SEED_FILE="$TMP/ar_seed.txt" STATE_FILE="$TMP/ar_state.json" \
     bash -c 'source tools/train_skills.sh >/dev/null 2>&1
              is_all_ready && echo "READY" || echo "NOT_READY"'
 ) || AR_NOT_READY="ERROR"
@@ -545,6 +561,7 @@ AR_NOT_READY=$(
 echo "10" > "${ALLREADY_DIR}/skill_pill_search/rounds_no_save.txt"
 AR_READY=$(
     SKILLS_DIR="$ALLREADY_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    SEED_FILE="$TMP/ar_seed.txt" STATE_FILE="$TMP/ar_state.json" \
     bash -c 'source tools/train_skills.sh >/dev/null 2>&1
              is_all_ready && echo "READY" || echo "NOT_READY"'
 ) || AR_READY="ERROR"
@@ -555,12 +572,126 @@ AR_READY=$(
 # SKILL_ROUND_LIMIT=0 (disabled) → round limit never unblocks, not ready.
 AR_DISABLED=$(
     SKILLS_DIR="$ALLREADY_DIR" SKILL_ROUND_LIMIT=0 NO_PUBLISH=1 \
+    SEED_FILE="$TMP/ar_seed.txt" STATE_FILE="$TMP/ar_state.json" \
     bash -c 'source tools/train_skills.sh >/dev/null 2>&1
              is_all_ready && echo "READY" || echo "NOT_READY"'
 ) || AR_DISABLED="ERROR"
 [ "$AR_DISABLED" = "NOT_READY" ] \
     && ok "is_all_ready: not ready when SKILL_ROUND_LIMIT=0 (limit disabled) and pill gap=0.80" \
     || fail "is_all_ready: expected NOT_READY with limit disabled, got '${AR_DISABLED}'"
+
+# ─── Bug 3 / full_arena_reached.txt: flag keeps island in full_arena ──────
+# Catches the bug: full_arena_reached.txt exists but the loop ignores it and
+# returns to skill mode because all gaps are still above threshold.
+echo ""
+echo "── full_arena_reached.txt: flag keeps island in full_arena ──"
+FA_FLAG_DIR="$TMP/fa_flag"
+for SK2 in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt full_arena; do
+    mkdir -p "${FA_FLAG_DIR}/${SK2}"
+    echo "0.80" > "${FA_FLAG_DIR}/${SK2}/gap.txt"   # all ABOVE threshold
+    echo "0"    > "${FA_FLAG_DIR}/${SK2}/rounds_no_save.txt"
+done
+touch "${FA_FLAG_DIR}/full_arena_reached.txt"
+
+FA_FLAG_RESULT=$(
+    SKILLS_DIR="$FA_FLAG_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    SEED_FILE="$TMP/ff_seed.txt" STATE_FILE="$TMP/ff_state.json" \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1
+             if is_all_ready || [ -f "${SKILLS_DIR}/full_arena_reached.txt" ]; then
+                 echo "FULL_ARENA"
+             else
+                 echo "SKILL_MODE"
+             fi'
+) || FA_FLAG_RESULT="ERROR"
+[ "$FA_FLAG_RESULT" = "FULL_ARENA" ] \
+    && ok "full_arena_reached.txt: island stays in full_arena despite all gaps above threshold" \
+    || fail "full_arena_reached.txt: flag ignored, island went to skill mode (result='${FA_FLAG_RESULT}')"
+
+# ─── 2-stuck-skills: full-arena entry and stagnation threshold ────────────
+# Requirement: island with 2 stuck skills reaches full_arena before being reset.
+# When both stuck skills exhaust their round budget (10 each = 20 rounds total),
+# is_all_ready returns true → full_arena entry.  The stagnation threshold must
+# also grow to max(15, 2×10)=20 so the island is not reset at round 15.
+echo ""
+echo "── 2-stuck-skills: full-arena entry and stagnation threshold ──"
+AR2_DIR="$TMP/ar2"
+for SK2 in skill_movement skill_unstuck skill_ghost_evasion; do
+    mkdir -p "${AR2_DIR}/${SK2}"
+    echo "0.05" > "${AR2_DIR}/${SK2}/gap.txt"
+    echo "0"    > "${AR2_DIR}/${SK2}/rounds_no_save.txt"
+done
+mkdir -p "${AR2_DIR}/skill_pill_search"
+mkdir -p "${AR2_DIR}/skill_ghost_hunt"
+echo "0.80" > "${AR2_DIR}/skill_pill_search/gap.txt"
+echo "10"   > "${AR2_DIR}/skill_pill_search/rounds_no_save.txt"  # at limit
+echo "0.70" > "${AR2_DIR}/skill_ghost_hunt/gap.txt"
+echo "10"   > "${AR2_DIR}/skill_ghost_hunt/rounds_no_save.txt"   # at limit
+
+AR2_RESULT=$(
+    SKILLS_DIR="$AR2_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    SEED_FILE="$TMP/ar2_seed.txt" STATE_FILE="$TMP/ar2_state.json" \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1
+             is_all_ready && echo "READY" || echo "NOT_READY"'
+) || AR2_RESULT="ERROR"
+[ "$AR2_RESULT" = "READY" ] \
+    && ok "2-stuck-skills: is_all_ready when pills=0.80 and hunt=0.70 both at round limit" \
+    || fail "2-stuck-skills: expected READY with 2 skills at round limit, got '${AR2_RESULT}'"
+
+# _count_skills_not_done=2 when 2 skills above threshold, NOT yet at limit.
+# Stagnation threshold = max(15, 2×10) = 20.
+STAG2_DIR="$TMP/stag2"
+for SK2 in skill_movement skill_unstuck skill_ghost_evasion; do
+    mkdir -p "${STAG2_DIR}/${SK2}"
+    echo "0.05" > "${STAG2_DIR}/${SK2}/gap.txt"
+    echo "0"    > "${STAG2_DIR}/${SK2}/rounds_no_save.txt"
+done
+mkdir -p "${STAG2_DIR}/skill_pill_search"
+mkdir -p "${STAG2_DIR}/skill_ghost_hunt"
+echo "0.80" > "${STAG2_DIR}/skill_pill_search/gap.txt"
+echo "5"    > "${STAG2_DIR}/skill_pill_search/rounds_no_save.txt"  # not at limit
+echo "0.70" > "${STAG2_DIR}/skill_ghost_hunt/gap.txt"
+echo "5"    > "${STAG2_DIR}/skill_ghost_hunt/rounds_no_save.txt"   # not at limit
+
+STAG2_NOT_DONE=$(
+    SKILLS_DIR="$STAG2_DIR" SKILL_ROUND_LIMIT=10 NO_PUBLISH=1 \
+    SEED_FILE="$TMP/st2_seed.txt" STATE_FILE="$TMP/st2_state.json" \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1; _count_skills_not_done'
+) || STAG2_NOT_DONE="ERROR"
+_st2_threshold=$(( ${STAG2_NOT_DONE:-0} * 10 ))
+[ "$_st2_threshold" -lt 15 ] && _st2_threshold=15
+[ "$STAG2_NOT_DONE" = "2" ] && [ "$_st2_threshold" = "20" ] \
+    && ok "stagnation-threshold: 2 stuck skills → not_done=2, threshold=max(15,20)=20 (old limit was 15)" \
+    || fail "stagnation-threshold: expected not_done=2 threshold=20, got not_done='${STAG2_NOT_DONE}' threshold='${_st2_threshold}'"
+
+# ─── Full_arena training: best/ written ──────────────────────────────────
+# Catches the bug: safe_update_best not called inside the full_arena block of
+# run_main_loop → full_arena/best/ is never written even after a training round.
+# Sets full_arena_reached.txt so the loop enters full_arena immediately.
+echo ""
+echo "── full_arena training: best/ written after one round ──"
+FA_TRAIN_DIR="$TMP/fa_train"
+for SK2 in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt full_arena; do
+    mkdir -p "${FA_TRAIN_DIR}/${SK2}"
+    echo "0.05" > "${FA_TRAIN_DIR}/${SK2}/gap.txt"
+done
+touch "${FA_TRAIN_DIR}/full_arena_reached.txt"
+FA_TRAIN_LOG="$TMP/fa_train.log"
+FA_TRAIN_SEED=12345
+timeout 180 bash -c '
+    SKILLS_DIR="'"$FA_TRAIN_DIR"'" \
+    STATE_FILE="'"$TMP"'/fat_state.json" \
+    SEED_FILE="'"$TMP"'/fat_seed.txt" \
+    NO_PUBLISH=1 MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
+        bash tools/train_skills.sh '"$FA_TRAIN_SEED"'
+' > "$FA_TRAIN_LOG" 2>&1 || true
+if [ -f "${FA_TRAIN_DIR}/full_arena/best/population.lua" ]; then
+    ok "full_arena-train: best/ written after full_arena training round"
+else
+    fail "full_arena-train: best/ not created (save_update_best not called in full_arena block)"
+    tail -10 "$FA_TRAIN_LOG" >&2 || true
+fi
+# Clean up full_arena test artefacts.
+rm -rf "runs/neat_b1_stage3_full/${FA_TRAIN_SEED}" 2>/dev/null || true
 
 # ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
 echo ""

@@ -1101,6 +1101,23 @@ is_all_ready() {
     return 0
 }
 
+# Returns the count of skills that are still "in progress": gap above
+# GAP_THRESHOLD AND rounds_no_save < SKILL_ROUND_LIMIT.  Used to compute the
+# minimum rounds the island needs before it can be reset (at least
+# N * SKILL_ROUND_LIMIT rounds, one limit per stuck skill).
+_count_skills_not_done() {
+    local sk gap rns count=0
+    for sk in skill_movement skill_unstuck skill_pill_search \
+              skill_ghost_evasion skill_ghost_hunt; do
+        gap=$(get_gap "$sk")
+        float_lt "${gap:-1.0}" "${GAP_THRESHOLD}" && continue
+        rns=$(cat "${SKILLS_DIR}/${sk}/rounds_no_save.txt" 2>/dev/null || echo 0)
+        [ "$rns" -ge "${SKILL_ROUND_LIMIT:-10}" ] && continue
+        count=$(( count + 1 ))
+    done
+    echo "$count"
+}
+
 # ─── Main entry point (callable after sourcing) ───────────────────────────
 # Island workers source this file (functions only), then call run_main_loop()
 # with their own SKILLS_DIR/SEED_FILE set, and on_after_full_arena_round()

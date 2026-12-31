@@ -1,13 +1,57 @@
+# tools/extincao5-islands.service
+#
+# Systemd service for N=3 parallel island NEAT training workers.
+# Each island runs its own population continuously; islands are independent.
+#
+# Installation (run once as root or via sudo):
+#
+#   # 1. Edit User= and WorkingDirectory= below to match the machine.
+#   #    Replace CHANGE_ME with the user who owns the project directory.
+#
+#   # 2. Copy the unit file into place, reload systemd, and enable it:
+#   sudo cp tools/extincao5-islands.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable extincao5-islands.service
+#   sudo systemctl start  extincao5-islands.service
+#
+#   # 3. Check it is running:
+#   systemctl status extincao5-islands.service
+#   journalctl -fu extincao5-islands.service
+#
+#   # 4. Stop training:
+#   sudo systemctl stop extincao5-islands.service
+#
+# Do NOT run extincao5-skills.service and extincao5-islands.service at the
+# same time; they would publish to the same ranking.json and champion dirs.
+#
+# Memory policy: 1536 M for 3 islands (3 × 512 M), no swap.
+
 [Unit]
 Description=Extincao-5 island training (N=3 parallel NEAT populations)
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/gui/Extincao-5
+
+# ---- CHANGE THESE ----
+User=CHANGE_ME
+WorkingDirectory=/home/CHANGE_ME/Extincao-5
+
 ExecStart=/bin/bash tools/train_islands.sh
-Restart=on-failure
-RestartSec=30s
+
+RestartSec=60
+Restart=always
+
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+
+MemoryMax=1536M
+MemorySwapMax=0
+
+KillMode=process-group
+
 StandardOutput=journal
 StandardError=journal
 

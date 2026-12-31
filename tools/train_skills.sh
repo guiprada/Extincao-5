@@ -111,8 +111,17 @@ COMPARE_TOP_N="${COMPARE_TOP_N:-5}"
 # at 10 seeds drops to ~11 pts at 100 seeds); 10% margin covers that residual.
 FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS:-31415 92653 58979 32384 62643 38327 95028 84197 16939 93751 27182 81828 45904 52353 60287 47135 26624 97757 24709 36999 14142 13562 37309 50488 16880 72420 96980 78569 67187 53769 16180 33988 74989 48482 45860 83432 11706 79821 48086 51328 10001 20003 30007 40009 50011 60013 70019 80021 90023 10027 11111 22222 33333 44444 55555 66666 77777 88888 99999 12121 13579 24680 31231 42342 53453 64564 75675 86786 97897 10010 11223 34455 56677 78899 90122 23344 45566 67788 89900 10234 15926 53589 79323 84626 43383 27950 28841 97169 93937 51058 20971 93091 48095 50582 23172 53594 81280 48111 74502 84102}"
 FULL_COMPARE_MARGIN="${FULL_COMPARE_MARGIN:-0.10}"
+# Publish gate: use the full 100-seed pi-digits set and 10% margin.
+# This makes it ~100x harder to pass by luck compared to 10-seed/7%.
+PUB_GATE_SEEDS="${PUB_GATE_SEEDS:-$FULL_COMPARE_SEEDS}"
+PUB_GATE_MARGIN="${PUB_GATE_MARGIN:-0.10}"
+PUB_GATE_LIVES="${PUB_GATE_LIVES:-$COMPARE_SEEDS_LIVES}"
+# Publish lock: serialise concurrent island workers around ranking.json writes.
+PUBLISH_LOCK="${PUBLISH_LOCK:-/tmp/extincao5_publish.lock}"
 COMPARE_LAST_NEW_MEAN="0"   # written by compare_populations, read by callers
 COMPARE_BEST_GENOME=""      # path to chosen genome.json; set by compare_populations on success
+# File used to pass genome path out of _eval_rank subshell ($() cannot set globals).
+COMPARE_EVAL_GENOME_FILE="/tmp/extincao5_ceg_${$}.txt"
 
 # Fix 1: Optional genome.json to bootstrap each skill's best/ directory from.
 # When set and best/ doesn't exist, genome_to_pop.lua converts it to a minimal
@@ -123,14 +132,21 @@ SEED_GENOME_PATH="${SEED_GENOME_PATH:-}"
 # Reference specialist targets for gap calculations (skill-specific arenas).
 SPEC_MOVEMENT_CELLS="30"      # cells/life target for no-ghost arena
 SPEC_UNSTUCK_CELLS="25"       # cells/life target (oscillation fix — unique cells)
-SPEC_GHOST_LIFETIME="2.504"   # avg lifetime target for ghost-evasion arena
-SPEC_PILL_PER_LIFE="1.0"      # pills/life target for no-ghost/pill arena
+SPEC_GHOST_LIFETIME="0.60"    # specialist arena has no pills; gap<0.30 needs 0.42s
+SPEC_PILL_PER_LIFE="0.70"     # no-ghost arena; gap<0.30 needs 0.49/life
 SPEC_GHOST_PER_LIFE="1.0"     # ghosts/life target for ghost-hunt arena
 
 # Full game config used for ranking evals (consistent with specialists).
 FULL_EVAL_CONFS="--conf-file tools/train_b1.conf --conf-file tools/train_stage3.conf"
 
 RUN="nice -n 19 ionice -c 3 luajit"
+# Lua hardcodes runs/ as the output root, so RUNS_BASE must stay "runs".
+# Per-island isolation comes from non-overlapping seed ranges: each island only
+# prunes seed dirs within its own range (RUNS_SEED_MIN..RUNS_SEED_MAX), so
+# concurrent islands never delete each other's active training directories.
+RUNS_BASE="${RUNS_BASE:-runs}"
+RUNS_SEED_MIN="${RUNS_SEED_MIN:-0}"
+RUNS_SEED_MAX="${RUNS_SEED_MAX:-999999}"
 
 mkdir -p "$SKILLS_DIR" "$(dirname "$STATE_FILE")" "$(dirname "$RANKING")"
 mkdir -p "${SKILLS_DIR}/full_arena"
@@ -194,10 +210,18 @@ skill_runs_dir() {
 # prune_dirs: keeps newest $keep subdirs under $parent; never touches best/.
 prune_dirs() {
     local parent="$1" keep="${2:-3}"
-    local d count=0
+    local d count=0 bn
     local dirs=()
     while IFS= read -r -d '' d; do
-        [[ "$(basename "$d")" == "best" ]] && continue  # never prune best/
+        bn="$(basename "$d")"
+        [[ "$bn" == "best" ]] && continue  # never prune best/
+        # For numeric seed dirs, only prune within this island's seed range so
+        # parallel islands never delete each other's active training directories.
+        if [[ "$bn" =~ ^[0-9]+$ ]]; then
+            if [ "$bn" -lt "$RUNS_SEED_MIN" ] || [ "$bn" -gt "$RUNS_SEED_MAX" ]; then
+                continue
+            fi
+        fi
         dirs+=("$d")
     done < <(find "$parent" -maxdepth 1 -mindepth 1 -type d -print0 2>/dev/null \
              | sort -rz)   # newest first
@@ -215,8 +239,8 @@ prune_runs_dir() {
     for SK in skill_movement skill_unstuck skill_pill_search \
               skill_ghost_evasion skill_ghost_hunt full_arena; do
         runs_subdir=$(skill_runs_dir "$SK")
-        if [ -d "runs/${runs_subdir}" ]; then
-            prune_dirs "runs/${runs_subdir}" "$KEEP_NEAT_RUNS"
+        if [ -d "${RUNS_BASE}/${runs_subdir}" ]; then
+            prune_dirs "${RUNS_BASE}/${runs_subdir}" "$KEEP_NEAT_RUNS"
         fi
     done
 }
@@ -297,6 +321,7 @@ cleanup_stale_dirs() {
         for dir in \
             "${SKILLS_DIR}/${SK}/publish_"* \
             "${SKILLS_DIR}/${SK}/eval_"* \
+            "${SKILLS_DIR}/${SK}/eg_"* \
             "${SKILLS_DIR}/${SK}/qe_"* \
             "${SKILLS_DIR}/${SK}/cmp_a_"* \
             "${SKILLS_DIR}/${SK}/cmp_b_"* \
@@ -466,8 +491,7 @@ _eval_rank() {
     gdir=$(mktemp -d "${SKILLS_DIR}/${skill}/eg_XXXXXX")
     if ! luajit tools/extract_genome.lua "$pop_path" "$rank" "$gdir" >/dev/null 2>&1; then
         rm -rf "$gdir"
-        COMPARE_EVAL_GENOME=""
-        return 1
+        echo "" > "$COMPARE_EVAL_GENOME_FILE"; return 1
     fi
 
     # Create a 1-genome population for fair single-genome eval.
@@ -475,8 +499,7 @@ _eval_rank() {
     ppop=$(mktemp -d "${SKILLS_DIR}/${skill}/ep_XXXXXX")
     if ! luajit tools/genome_to_pop.lua "${gdir}/genome.json" "$ppop" "0" >/dev/null 2>&1; then
         rm -rf "$gdir" "$ppop"
-        COMPARE_EVAL_GENOME=""
-        return 1
+        echo "" > "$COMPARE_EVAL_GENOME_FILE"; return 1
     fi
 
     sum=0
@@ -486,19 +509,20 @@ _eval_rank() {
                    "$COMPARE_SEEDS_LIVES" "$ta" --seed "$sv" $confs 2>&1 \
                    | grep '^\[eval_top\] best' | head -1) || true
         rm -rf "$ta"
-        rm -rf "runs/${runs_sub}/${sv}" 2>/dev/null || true
+        rm -rf "${RUNS_BASE}/${runs_sub}/${sv}" 2>/dev/null || true
         f=$(parse_metric "$line" "eval_fitness")
         sum=$(awk "BEGIN { printf \"%.4f\", $sum + ${f:-0} }")
     done
     rm -rf "$ppop"
 
     # Copy genome to a flat temp file and remove gdir so no empty dir is left.
+    # Write path to COMPARE_EVAL_GENOME_FILE so it survives the $() subshell.
     local cg_tmp
     cg_tmp=$(mktemp "${SKILLS_DIR}/${skill}/cg_XXXXXX.json")
     cp "${gdir}/genome.json" "$cg_tmp" && rm -rf "$gdir" || {
-        rm -rf "$gdir"; COMPARE_EVAL_GENOME=""; return 1
+        rm -rf "$gdir"; echo "" > "$COMPARE_EVAL_GENOME_FILE"; return 1
     }
-    COMPARE_EVAL_GENOME="$cg_tmp"
+    echo "$cg_tmp" > "$COMPARE_EVAL_GENOME_FILE"
     awk "BEGIN { printf \"%.4f\", $sum / $n_seeds }"
 }
 
@@ -515,9 +539,15 @@ compare_populations() {
     local n=${#seeds_arr[@]}
 
     # Find the best single genome from pop_b by mean across all seeds.
+    # Read genome path from COMPARE_EVAL_GENOME_FILE after each $() call —
+    # assignments inside $() subshells don't propagate to the parent shell.
     local best_b=-1 best_genome_b="" rank mean_b
     for rank in $(seq 1 "$COMPARE_TOP_N"); do
-        mean_b=$(_eval_rank "$pop_b" "$rank" "$seeds_list" "$skill") || continue
+        mean_b=$(_eval_rank "$pop_b" "$rank" "$seeds_list" "$skill") || {
+            COMPARE_EVAL_GENOME=$(cat "$COMPARE_EVAL_GENOME_FILE" 2>/dev/null || echo "")
+            continue
+        }
+        COMPARE_EVAL_GENOME=$(cat "$COMPARE_EVAL_GENOME_FILE" 2>/dev/null || echo "")
         if float_gt "$mean_b" "$best_b"; then
             best_b="$mean_b"
             [ -n "$best_genome_b" ] && rm -f "$best_genome_b" 2>/dev/null || true
@@ -536,10 +566,12 @@ compare_populations() {
     # Evaluate pop_a's champion on the same seeds.
     local mean_a genome_a
     mean_a=$(_eval_rank "$pop_a" "1" "$seeds_list" "$skill") || {
+        COMPARE_EVAL_GENOME=$(cat "$COMPARE_EVAL_GENOME_FILE" 2>/dev/null || echo "")
         rm -f "$best_genome_b" 2>/dev/null || true
         COMPARE_BEST_GENOME=""; COMPARE_LAST_NEW_MEAN="0"
         return 1
     }
+    COMPARE_EVAL_GENOME=$(cat "$COMPARE_EVAL_GENOME_FILE" 2>/dev/null || echo "")
     genome_a="$COMPARE_EVAL_GENOME"
     rm -f "$genome_a" 2>/dev/null || true
 
@@ -638,7 +670,7 @@ train_skill() {
     local confs runs_subdir run_out_dir
     confs=$(skill_conf "$skill")
     runs_subdir=$(skill_runs_dir "$skill")
-    run_out_dir="runs/${runs_subdir}/${SEED}"
+    run_out_dir="${RUNS_BASE}/${runs_subdir}/${SEED}"
     mkdir -p "$run_out_dir"
 
     if [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ]; then
@@ -742,7 +774,7 @@ is_better_than_site_champion() {
     fi
 
     local runs_sub; runs_sub=$(skill_runs_dir "full_arena")
-    local seeds_arr=($COMPARE_SEEDS)
+    local seeds_arr=($PUB_GATE_SEEDS)
     local n=${#seeds_arr[@]}
 
     # Build a 1-genome population from the site champion.
@@ -761,14 +793,14 @@ is_better_than_site_champion() {
     for sv in "${seeds_arr[@]}"; do
         ta_new=$(mktemp -d "${SKILLS_DIR}/${skill}/sgn_XXXXXX")
         ta_sc=$(mktemp -d "${SKILLS_DIR}/${skill}/sgs_XXXXXX")
-        line_new=$(luajit tools/eval_top.lua "$pop_path" 1 "$COMPARE_SEEDS_LIVES" \
+        line_new=$(luajit tools/eval_top.lua "$pop_path" 1 "$PUB_GATE_LIVES" \
                        "$ta_new" --seed "$sv" $FULL_EVAL_CONFS 2>&1 \
                    | grep '^\[eval_top\] best' | head -1) || true
-        line_sc=$(luajit tools/eval_top.lua "${sc_tmp}/population.lua" 1 "$COMPARE_SEEDS_LIVES" \
+        line_sc=$(luajit tools/eval_top.lua "${sc_tmp}/population.lua" 1 "$PUB_GATE_LIVES" \
                       "$ta_sc" --seed "$sv" $FULL_EVAL_CONFS 2>&1 \
                   | grep '^\[eval_top\] best' | head -1) || true
         rm -rf "$ta_new" "$ta_sc"
-        rm -rf "runs/${runs_sub}/${sv}" 2>/dev/null || true
+        rm -rf "${RUNS_BASE}/${runs_sub}/${sv}" 2>/dev/null || true
         fn=$(parse_metric "$line_new" "eval_fitness")
         fs=$(parse_metric "$line_sc" "eval_fitness")
         sum_new=$(awk "BEGIN { printf \"%.4f\", $sum_new + ${fn:-0} }")
@@ -779,8 +811,8 @@ is_better_than_site_champion() {
     local mean_new mean_sc required
     mean_new=$(awk "BEGIN { printf \"%.4f\", $sum_new / $n }")
     mean_sc=$(awk "BEGIN { printf \"%.4f\", $sum_sc / $n }")
-    required=$(awk "BEGIN { printf \"%.4f\", $mean_sc * (1 + $COMPARE_MARGIN) }")
-    echo "[train_skills] $(stamp)  publish gate: mean_new=${mean_new}  mean_site=${mean_sc}  required=${required}"
+    required=$(awk "BEGIN { printf \"%.4f\", $mean_sc * (1 + $PUB_GATE_MARGIN) }")
+    echo "[train_skills] $(stamp)  publish gate: mean_new=${mean_new}  mean_site=${mean_sc}  required=${required}  (seeds=${n} margin=${PUB_GATE_MARGIN})"
     float_gt "$mean_new" "$required"
 }
 
@@ -798,78 +830,127 @@ publish_best() {
     fi
 
     local skill="$1"
-    local best_dir="${SKILLS_DIR}/${skill}/best"
-    [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] || {
-        echo "[train_skills] publish: no best population yet for ${skill}"
-        return 1
-    }
+    # Serialise concurrent island workers: ranking.json, champion dirs, page
+    # tests, and deploy must not run simultaneously across islands.
+    (
+        flock -x -w 120 200 || {
+            echo "[train_skills] WARNING: publish lock timeout — skipping ${skill}" >&2
+            exit 0
+        }
 
-    local pub_dir="${SKILLS_DIR}/${skill}/publish_$$"
-    mkdir -p "$pub_dir"
+        local best_dir="${SKILLS_DIR}/${skill}/best"
+        [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ] || {
+            echo "[train_skills] publish: no best population yet for ${skill}"
+            exit 1
+        }
 
-    echo "[train_skills] $(stamp)  publish ${skill}: full-game eval (${EVAL_TOP_N}x${EVAL_LIVES} lives)"
-    local log best_line fitness cells lifetime pills ghosts max_stuck
-    log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
-              "$EVAL_TOP_N" "$EVAL_LIVES" "$pub_dir" $FULL_EVAL_CONFS 2>&1) || true
-    echo "$log" | tail -4
+        local pub_dir="${SKILLS_DIR}/${skill}/publish_$$"
+        mkdir -p "$pub_dir"
 
-    best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
-    fitness=$(parse_metric "$best_line" "eval_fitness")
-    cells=$(parse_metric "$best_line" "cells_per_life")
-    lifetime=$(parse_metric "$best_line" "avg_lifetime_s")
-    pills=$(parse_metric "$best_line" "pills_per_life")
-    ghosts=$(parse_metric "$best_line" "ghosts_per_life")
-    max_stuck=$(parse_metric "$best_line" "max_stuck_s")
+        echo "[train_skills] $(stamp)  publish ${skill}: full-game eval (${EVAL_TOP_N}x${EVAL_LIVES} lives)"
+        local log best_line fitness cells lifetime pills ghosts max_stuck
+        log=$(luajit tools/eval_top.lua "${best_dir}/population.lua" \
+                  "$EVAL_TOP_N" "$EVAL_LIVES" "$pub_dir" $FULL_EVAL_CONFS 2>&1) || true
+        echo "$log" | tail -4
 
-    local genome_src="${pub_dir}/genome.json"
-    if [ ! -f "$genome_src" ]; then
-        echo "[train_skills] publish: eval_top produced no genome — skipping" >&2
-        rm -rf "$pub_dir"; return 1
-    fi
+        best_line=$(echo "$log" | grep '^\[eval_top\] best' | head -1)
+        fitness=$(parse_metric "$best_line" "eval_fitness")
+        cells=$(parse_metric "$best_line" "cells_per_life")
+        lifetime=$(parse_metric "$best_line" "avg_lifetime_s")
+        pills=$(parse_metric "$best_line" "pills_per_life")
+        ghosts=$(parse_metric "$best_line" "ghosts_per_life")
+        max_stuck=$(parse_metric "$best_line" "max_stuck_s")
 
-    # Bug 3 fix: compare new genome against the site champion in the full game
-    # (not against the ranking entry which may be missing or stale).
-    if ! is_better_than_site_champion "${best_dir}/population.lua" "$skill"; then
-        echo "[train_skills] publish: not better than site champion — skipping"
-        rm -rf "$pub_dir"
-        return 0
-    fi
+        local genome_src="${pub_dir}/genome.json"
+        if [ ! -f "$genome_src" ]; then
+            echo "[train_skills] publish: eval_top produced no genome — skipping" >&2
+            rm -rf "$pub_dir"; exit 1
+        fi
 
-    local entry_id="b1_${skill}"
-    local champ_dir="web/extinction/champions/${entry_id}"
-    mkdir -p "$champ_dir"
+        # Bug 3 fix: compare new genome against the site champion in the full game
+        # (not against the ranking entry which may be missing or stale).
+        if ! is_better_than_site_champion "${best_dir}/population.lua" "$skill"; then
+            echo "[train_skills] publish: not better than site champion — skipping"
+            rm -rf "$pub_dir"
+            exit 0
+        fi
 
-    # Bug 4 fix: snapshot state BEFORE we modify anything so we can roll back
-    # if page tests fail (a broken genome in ranking.json would block every
-    # subsequent publish for all skills).
-    local ranking_bak="${pub_dir}/ranking.json.bak"
-    local old_genome_bak="${pub_dir}/old_genome.json"
-    local old_vectors_bak="${pub_dir}/old_vectors.json"
-    local had_genome=false
-    cp "$RANKING" "$ranking_bak"
-    if [ -f "${champ_dir}/genome.json" ]; then
-        cp "${champ_dir}/genome.json" "$old_genome_bak"
-        had_genome=true
-        [ -f "${champ_dir}/vectors.json" ] && \
-            cp "${champ_dir}/vectors.json" "$old_vectors_bak" || true
-    fi
+        local entry_id="b1_${skill}"
+        local champ_dir="web/extinction/champions/${entry_id}"
+        mkdir -p "$champ_dir"
 
-    cp "$genome_src" "${champ_dir}/genome.json"
-    [ -f "${pub_dir}/vectors.json" ] && \
-        cp "${pub_dir}/vectors.json" "${champ_dir}/vectors.json" || true
+        # Bug 4 fix: snapshot state BEFORE we modify anything so we can roll back
+        # if page tests fail (a broken genome in ranking.json would block every
+        # subsequent publish for all skills).
+        local ranking_bak="${pub_dir}/ranking.json.bak"
+        local old_genome_bak="${pub_dir}/old_genome.json"
+        local old_vectors_bak="${pub_dir}/old_vectors.json"
+        local had_genome=false
+        cp "$RANKING" "$ranking_bak"
+        if [ -f "${champ_dir}/genome.json" ]; then
+            cp "${champ_dir}/genome.json" "$old_genome_bak"
+            had_genome=true
+            [ -f "${champ_dir}/vectors.json" ] && \
+                cp "${champ_dir}/vectors.json" "$old_vectors_bak" || true
+        fi
 
-    local genome_path="champions/${entry_id}/genome.json"
-    local display_name="b1 ${skill} (auto)"
-    local n_lives=$(( EVAL_TOP_N * EVAL_LIVES ))
+        cp "$genome_src" "${champ_dir}/genome.json"
+        [ -f "${pub_dir}/vectors.json" ] && \
+            cp "${pub_dir}/vectors.json" "${champ_dir}/vectors.json" || true
 
-    python3 tools/update_ranking.py \
-        "$RANKING" "$entry_id" "$display_name" "$skill" \
-        "$genome_path" "${fitness:-0}" "$n_lives" \
-        "${cells:-null}" "${lifetime:-null}" "${pills:-null}" "${ghosts:-null}" \
-        "${max_stuck:-null}" \
-        && echo "[train_skills] ranking.json updated: ${entry_id}  eval_fitness=${fitness}  max_stuck_s=${max_stuck}" \
-        || {
-            echo "[train_skills] WARNING: ranking.json update failed — rolling back" >&2
+        local genome_path="champions/${entry_id}/genome.json"
+        local display_name="b1 ${skill} (auto)"
+        local n_lives=$(( EVAL_TOP_N * EVAL_LIVES ))
+
+        python3 tools/update_ranking.py \
+            "$RANKING" "$entry_id" "$display_name" "$skill" \
+            "$genome_path" "${fitness:-0}" "$n_lives" \
+            "${cells:-null}" "${lifetime:-null}" "${pills:-null}" "${ghosts:-null}" \
+            "${max_stuck:-null}" \
+            && echo "[train_skills] ranking.json updated: ${entry_id}  eval_fitness=${fitness}  max_stuck_s=${max_stuck}" \
+            || {
+                echo "[train_skills] WARNING: ranking.json update failed — rolling back" >&2
+                cp "$ranking_bak" "$RANKING"
+                if $had_genome; then
+                    cp "$old_genome_bak" "${champ_dir}/genome.json"
+                    [ -f "$old_vectors_bak" ] && cp "$old_vectors_bak" "${champ_dir}/vectors.json" || true
+                else
+                    rm -rf "$champ_dir"
+                fi
+                rm -rf "$pub_dir"; exit 1
+            }
+
+        update_state_all
+
+        # Bug 4 fix: page tests run BEFORE portal copy.  If they fail, roll back
+        # ranking.json and the champion dir so the broken entry doesn't persist.
+        if run_page_tests; then
+            if [ -d "$PORTAL_WEB" ]; then
+                echo "[train_skills] $(stamp)  copying to portal"
+                mkdir -p "${PORTAL_WEB}/champions/${entry_id}"
+                cp "${champ_dir}/genome.json" \
+                   "${PORTAL_WEB}/champions/${entry_id}/genome.json"
+                [ -f "${champ_dir}/vectors.json" ] && \
+                    cp "${champ_dir}/vectors.json" \
+                       "${PORTAL_WEB}/champions/${entry_id}/vectors.json" || true
+                cp "$RANKING"    "${PORTAL_WEB}/champions/ranking.json"
+                cp "$STATE_FILE" "${PORTAL_WEB}/skill_status.json"
+            else
+                echo "[train_skills] portal web dir not found at ${PORTAL_WEB} — skipping"
+            fi
+
+            if [ -x "$DEPLOY_SCRIPT" ]; then
+                echo "[train_skills] $(stamp)  deploying"
+                "$DEPLOY_SCRIPT" \
+                    && echo "[train_skills] deploy OK" \
+                    || echo "[train_skills] WARNING: deploy exited non-zero" >&2
+            else
+                echo "[train_skills] deploy script absent — no deploy"
+            fi
+        else
+            # Bug 4 fix: roll back ranking.json and champion dir so this broken
+            # entry doesn't block subsequent publishes for other skills.
+            echo "[train_skills] WARNING: page tests failed — rolling back ranking and champion dir" >&2
             cp "$ranking_bak" "$RANKING"
             if $had_genome; then
                 cp "$old_genome_bak" "${champ_dir}/genome.json"
@@ -877,56 +958,18 @@ publish_best() {
             else
                 rm -rf "$champ_dir"
             fi
-            rm -rf "$pub_dir"; return 1
-        }
-
-    update_state_all
-
-    # Bug 4 fix: page tests run BEFORE portal copy.  If they fail, roll back
-    # ranking.json and the champion dir so the broken entry doesn't persist.
-    if run_page_tests; then
-        if [ -d "$PORTAL_WEB" ]; then
-            echo "[train_skills] $(stamp)  copying to portal"
-            mkdir -p "${PORTAL_WEB}/champions/${entry_id}"
-            cp "${champ_dir}/genome.json" \
-               "${PORTAL_WEB}/champions/${entry_id}/genome.json"
-            [ -f "${champ_dir}/vectors.json" ] && \
-                cp "${champ_dir}/vectors.json" \
-                   "${PORTAL_WEB}/champions/${entry_id}/vectors.json" || true
-            cp "$RANKING"    "${PORTAL_WEB}/champions/ranking.json"
-            cp "$STATE_FILE" "${PORTAL_WEB}/skill_status.json"
-        else
-            echo "[train_skills] portal web dir not found at ${PORTAL_WEB} — skipping"
+            rm -rf "$pub_dir"
+            exit 1
         fi
 
-        if [ -x "$DEPLOY_SCRIPT" ]; then
-            echo "[train_skills] $(stamp)  deploying"
-            "$DEPLOY_SCRIPT" \
-                && echo "[train_skills] deploy OK" \
-                || echo "[train_skills] WARNING: deploy exited non-zero" >&2
-        else
-            echo "[train_skills] deploy script absent — no deploy"
-        fi
-    else
-        # Bug 4 fix: roll back ranking.json and champion dir so this broken
-        # entry doesn't block subsequent publishes for other skills.
-        echo "[train_skills] WARNING: page tests failed — rolling back ranking and champion dir" >&2
-        cp "$ranking_bak" "$RANKING"
-        if $had_genome; then
-            cp "$old_genome_bak" "${champ_dir}/genome.json"
-            [ -f "$old_vectors_bak" ] && cp "$old_vectors_bak" "${champ_dir}/vectors.json" || true
-        else
-            rm -rf "$champ_dir"
-        fi
         rm -rf "$pub_dir"
-        return 1
-    fi
-
-    rm -rf "$pub_dir"
-    return 0
+        exit 0
+    ) 200>"$PUBLISH_LOCK"
 }
 
-# ─── Island hook (overridden by train_island_worker.sh after sourcing) ────
+# ─── Island hooks (overridden by train_island_worker.sh after sourcing) ───
+# Called after every skill round; island workers track per-skill stagnation.
+on_after_skill_round() { :; }
 # Called after every full_arena round; island workers inject stagnation logic.
 on_after_full_arena_round() { :; }
 
@@ -988,7 +1031,7 @@ while true; do
         echo "[train_skills] $(stamp)  ALL 5 GAPS < ${GAP_THRESHOLD} — running full arena"
 
         local_runs_subdir=$(skill_runs_dir "full_arena")
-        local_run_out="runs/${local_runs_subdir}/${SEED}"
+        local_run_out="${RUNS_BASE}/${local_runs_subdir}/${SEED}"
         mkdir -p "$local_run_out"
 
         local_best="${SKILLS_DIR}/full_arena/best"
@@ -1049,7 +1092,7 @@ while true; do
             fi
         fi
 
-        on_after_full_arena_round || true
+        on_after_full_arena_round "${local_run_out}/population.lua" || true
         prune_skill_runs
         prune_runs_dir
     else
@@ -1076,6 +1119,8 @@ while true; do
         if $TRAIN_IMPROVED; then
             publish_best "$CURRENT_SKILL" || true
         fi
+
+        on_after_skill_round "$CURRENT_SKILL" || true
 
         check_disk
         prune_skill_runs

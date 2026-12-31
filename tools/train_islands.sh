@@ -6,6 +6,11 @@
 
 set -euo pipefail
 
+# Kill whole process group on TERM/INT so all island workers stop together (bug 9).
+# No EXIT trap: would fire on normal exit (e.g. SIGTERM from system already
+# terminates subprocesses via process-group kill in systemd KillMode=process-group).
+trap '_ec=$?; kill -- -$$ 2>/dev/null; wait; exit $_ec' TERM INT
+
 ISLANDS=3
 CHECK_INTERVAL=60  # seconds between liveness checks
 

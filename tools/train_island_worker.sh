@@ -97,6 +97,7 @@ reset_island() {
     mkdir -p "${SKILLS_DIR}/full_arena"
     ISLAND_FA_STAGNATION=0
     rm -f "$STAGNATION_BEST_FILE"
+    rm -f "${SKILLS_DIR}/skill_total_stagnation.txt"
     # New seed within this island's range to diverge from previous run.
     local time_offset=$(( $(date +%s) % 100000 ))
     SEED=$(( RUNS_SEED_MIN + time_offset ))
@@ -105,39 +106,45 @@ reset_island() {
 }
 
 # ─── Hook: called after every skill training round ────────────────────────
-# Bug 5: track consecutive rounds on the same skill; reset if stuck for 15+.
+# Tracks total saved improvements across ALL skills (not per-skill) so that
+# an island grinding one hard skill while others improve is not mistakenly
+# reset.  The per-skill round limit in select_skill handles individual skill
+# rotation; this hook handles whole-island stagnation.
+
+_get_total_saved_count() {
+    local total=0
+    for _sk in skill_movement skill_unstuck skill_pill_search \
+               skill_ghost_evasion skill_ghost_hunt; do
+        total=$(( total + $(cat "${SKILLS_DIR}/${_sk}/saved_count.txt" 2>/dev/null || echo 0) ))
+    done
+    echo "$total"
+}
 
 on_after_skill_round() {
     local skill="${1:-}"
     [ -n "$skill" ] || return 0
 
-    # Use saved_count (incremented only when best/ is actually replaced) rather
-    # than the measured score, which varies due to randomness and would falsely
-    # reset the stagnation counter when the genome improves but no save occurs.
-    local cur_count
-    cur_count=$(cat "${SKILLS_DIR}/${skill}/saved_count.txt" 2>/dev/null || echo 0)
-
-    local sf; sf=$(_skill_stagnation_file "$skill")
-    # Format on disk: "stagnation_count:last_seen_saved_count"
+    local cur_total; cur_total=$(_get_total_saved_count)
+    local sf="${SKILLS_DIR}/skill_total_stagnation.txt"
+    # Format on disk: "stagnation_count:last_seen_total_saves"
     if [ -f "$sf" ]; then
         local rec; rec=$(cat "$sf")
         local stag_count; stag_count="${rec%%:*}"
-        local prev_saved; prev_saved="${rec##*:}"
-        if [ "$cur_count" != "$prev_saved" ]; then
-            # saved_count changed: an actual save happened — reset stagnation.
-            echo "0:${cur_count}" > "$sf"
-            echo "[island ${ISLAND_ID}] skill_stagnation[${skill}] reset (saved ${prev_saved}→${cur_count})"
+        local prev_total; prev_total="${rec##*:}"
+        if [ "$cur_total" != "$prev_total" ]; then
+            echo "0:${cur_total}" > "$sf"
+            echo "[island ${ISLAND_ID}] skill_total_stagnation reset (saves ${prev_total}→${cur_total})"
         else
             stag_count=$(( stag_count + 1 ))
-            echo "${stag_count}:${cur_count}" > "$sf"
-            echo "[island ${ISLAND_ID}] skill_stagnation[${skill}]=${stag_count}"
+            echo "${stag_count}:${cur_total}" > "$sf"
+            echo "[island ${ISLAND_ID}] skill_total_stagnation=${stag_count} (total_saves=${cur_total})"
             if [ "$stag_count" -ge 15 ]; then
-                echo "[island ${ISLAND_ID}] $(stamp)  skill ${skill} stagnant for ${stag_count} rounds — resetting island"
+                echo "[island ${ISLAND_ID}] $(stamp)  no skill improved for ${stag_count} rounds — resetting island"
                 reset_island
             fi
         fi
     else
-        echo "0:${cur_count}" > "$sf"
+        echo "0:${cur_total}" > "$sf"
     fi
 }
 

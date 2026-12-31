@@ -105,12 +105,20 @@ NO_PUBLISH="${NO_PUBLISH:-}" # set to any non-empty value to skip publish
 # FULL_COMPARE_*  — same but for full-game comparison (100 seeds, 10% margin).
 COMPARE_SEEDS="${COMPARE_SEEDS:-31415 92653 58979 32384 62643 38327 95028 84197 16939 93751}"
 COMPARE_SEEDS_LIVES="${COMPARE_SEEDS_LIVES:-30}"
-COMPARE_MARGIN="${COMPARE_MARGIN:-0.07}"
+# 2% margin: with 10-seed averaging, measurement noise is low enough that a
+# genuine 2% gain is real; the previous 7% margin blocked improvements in
+# skill_pill_search for 51 rounds (best gain ~4%).
+COMPARE_MARGIN="${COMPARE_MARGIN:-0.02}"
 COMPARE_TOP_N="${COMPARE_TOP_N:-5}"
-# Full-game comparison uses more seeds to reduce sampling noise (~34-pt error
-# at 10 seeds drops to ~11 pts at 100 seeds); 10% margin covers that residual.
+# Full-game comparison uses more seeds; margin also set to 2% to match skills.
+# Site publish gate is unaffected (PUB_GATE_MARGIN stays 10%).
 FULL_COMPARE_SEEDS="${FULL_COMPARE_SEEDS:-31415 92653 58979 32384 62643 38327 95028 84197 16939 93751 27182 81828 45904 52353 60287 47135 26624 97757 24709 36999 14142 13562 37309 50488 16880 72420 96980 78569 67187 53769 16180 33988 74989 48482 45860 83432 11706 79821 48086 51328 10001 20003 30007 40009 50011 60013 70019 80021 90023 10027 11111 22222 33333 44444 55555 66666 77777 88888 99999 12121 13579 24680 31231 42342 53453 64564 75675 86786 97897 10010 11223 34455 56677 78899 90122 23344 45566 67788 89900 10234 15926 53589 79323 84626 43383 27950 28841 97169 93937 51058 20971 93091 48095 50582 23172 53594 81280 48111 74502 84102}"
-FULL_COMPARE_MARGIN="${FULL_COMPARE_MARGIN:-0.10}"
+FULL_COMPARE_MARGIN="${FULL_COMPARE_MARGIN:-0.02}"
+# Per-skill round limit: after this many consecutive unsaved rounds on a skill,
+# select_skill skips it and trains the next-highest-gap skill instead.
+# Prevents an island from being deleted while actually making slow progress.
+# Set to 0 to disable rotation (falls back to gap-only selection).
+SKILL_ROUND_LIMIT="${SKILL_ROUND_LIMIT:-10}"
 # Publish gate: use the full 100-seed pi-digits set and 10% margin.
 # This makes it ~100x harder to pass by luck compared to 10-seed/7%.
 # Gate seeds are in a dedicated range (999001–999100) outside all island training
@@ -125,7 +133,9 @@ PUBLISH_LOCK="${PUBLISH_LOCK:-/tmp/extincao5_publish.lock}"
 COMPARE_LAST_NEW_MEAN="0"   # written by compare_populations, read by callers
 COMPARE_BEST_GENOME=""      # path to chosen genome.json; set by compare_populations on success
 # File used to pass genome path out of _eval_rank subshell ($() cannot set globals).
-COMPARE_EVAL_GENOME_FILE="/tmp/extincao5_ceg_${$}.txt"
+# Stored in SKILLS_DIR (not /tmp) so systemd TERM stops do not leave stale
+# files behind (systemd cleans SKILLS_DIR on restart; /tmp is not cleaned).
+COMPARE_EVAL_GENOME_FILE="${SKILLS_DIR}/extincao5_ceg_${$}.txt"
 trap 'rm -f "$COMPARE_EVAL_GENOME_FILE" 2>/dev/null' EXIT
 
 # Fix 1: Optional genome.json to bootstrap each skill's best/ directory from.
@@ -1040,6 +1050,38 @@ on_after_skill_round() { :; }
 # Called after every full_arena round; island workers inject stagnation logic.
 on_after_full_arena_round() { :; }
 
+# ─── Skill selection ─────────────────────────────────────────────────────
+# Pick the skill with the highest gap. Skills that have been trained
+# >= SKILL_ROUND_LIMIT times in a row without saving an improvement are
+# skipped so the loop rotates to other skills instead of being stuck.
+# If ALL skills are over the limit the selection falls back to the highest gap
+# (so training always makes progress, just without rotation preference).
+select_skill() {
+    local best_skill="" best_gap="-1" sk g rns
+    local -a candidates=( skill_movement skill_unstuck skill_pill_search
+                          skill_ghost_evasion skill_ghost_hunt )
+
+    if [ "${SKILL_ROUND_LIMIT:-0}" -gt 0 ]; then
+        for sk in "${candidates[@]}"; do
+            rns=$(cat "${SKILLS_DIR}/${sk}/rounds_no_save.txt" 2>/dev/null || echo 0)
+            [ "$rns" -ge "$SKILL_ROUND_LIMIT" ] && continue
+            g=$(get_gap "$sk")
+            if float_gt "${g:-0}" "$best_gap"; then best_gap="$g"; best_skill="$sk"; fi
+        done
+    fi
+
+    # Fallback: all skills over the limit → pick highest gap unrestricted.
+    if [ -z "$best_skill" ]; then
+        best_gap="-1"
+        for sk in "${candidates[@]}"; do
+            g=$(get_gap "$sk")
+            if float_gt "${g:-0}" "$best_gap"; then best_gap="$g"; best_skill="$sk"; fi
+        done
+    fi
+
+    echo "$best_skill"
+}
+
 # ─── Main entry point (callable after sourcing) ───────────────────────────
 # Island workers source this file (functions only), then call run_main_loop()
 # with their own SKILLS_DIR/SEED_FILE set, and on_after_full_arena_round()
@@ -1171,18 +1213,23 @@ while true; do
     else
         CURRENT_MODE="skill"
 
-        # Pick the skill with the highest gap.
-        MAX_GAP="-1"; CURRENT_SKILL=""
-        for SK in skill_movement skill_unstuck skill_pill_search \
-                  skill_ghost_evasion skill_ghost_hunt; do
-            G=$(get_gap "$SK")
-            if float_gt "$G" "$MAX_GAP"; then MAX_GAP="$G"; CURRENT_SKILL="$SK"; fi
-        done
+        # select_skill respects SKILL_ROUND_LIMIT: skips skills that have been
+        # trained too many consecutive rounds without saving an improvement.
+        CURRENT_SKILL=$(select_skill)
+        MAX_GAP=$(get_gap "$CURRENT_SKILL")
 
         update_state_all
         echo "[train_skills] $(stamp)  selected: ${CURRENT_SKILL} (gap=${MAX_GAP})"
 
         train_skill "$CURRENT_SKILL"
+
+        # Update per-skill round counter for round-limit rotation.
+        if $TRAIN_IMPROVED; then
+            echo "0" > "${SKILLS_DIR}/${CURRENT_SKILL}/rounds_no_save.txt"
+        else
+            _rns=$(( $(cat "${SKILLS_DIR}/${CURRENT_SKILL}/rounds_no_save.txt" 2>/dev/null || echo 0) + 1 ))
+            echo "$_rns" > "${SKILLS_DIR}/${CURRENT_SKILL}/rounds_no_save.txt"
+        fi
 
         # Refresh gap after training (improvement detection is in train_skill).
         eval_skill "$CURRENT_SKILL" || true

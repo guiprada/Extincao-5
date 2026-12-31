@@ -406,6 +406,32 @@ if luajit tools/genome_to_pop.lua "$WEAK_GENOME" "$WEAK_POP" "0.0" >/dev/null 2>
         else
             fail "selection: weak genome selected (0 links) — Bug B/D still present"
         fi
+
+        # Verify the full save pipeline: genome_to_pop + safe_update_best → best/.
+        # Catches bugs where COMPARE_BEST_GENOME is set correctly but the genome is
+        # never actually written to disk (e.g. genome_to_pop silently skipped).
+        SAVE_TMP="$TMP/sel_newbest"
+        SAVE_DIR="$TMP/sel_save"
+        mkdir -p "$SAVE_TMP" "${SAVE_DIR}/skill_ghost_evasion"
+        if luajit tools/genome_to_pop.lua "$SELECTION_GENOME" "$SAVE_TMP" "0.5" >/dev/null 2>&1; then
+            SAVE_RESULT=$(
+                SKILLS_DIR="$SAVE_DIR" \
+                STATE_FILE="$TMP/sv_state.json" \
+                SEED_FILE="$TMP/sv_seed.txt" \
+                NO_PUBLISH=1 \
+                bash -c '
+                    source tools/train_skills.sh >/dev/null 2>&1
+                    safe_update_best "skill_ghost_evasion" "'"$SAVE_TMP"'"
+                    [ -f "${SKILLS_DIR}/skill_ghost_evasion/best/population.lua" ] \
+                        && echo "SAVED" || echo "NOT_SAVED"
+                '
+            ) || SAVE_RESULT="ERROR"
+            [ "$SAVE_RESULT" = "SAVED" ] \
+                && ok "selection-save: champion genome saved to best/ (compare→genome_to_pop→safe_update_best)" \
+                || fail "selection-save: genome not in best/ — save pipeline broken (result='${SAVE_RESULT}')"
+        else
+            fail "selection-save: genome_to_pop failed on champion genome"
+        fi
     elif [ "$SELECTION_STATUS" = "FAIL" ]; then
         fail "selection: compare_populations returned 1 — Bug A/B/C/E still present"
     else
@@ -420,6 +446,75 @@ rm -rf \
     "runs/neat_b1_stage2_evasion/31415" \
     "runs/neat_b1_stage2_evasion/950000" \
     2>/dev/null || true
+
+# ─── Margin and round-limit constants ────────────────────────────────────
+echo ""
+echo "── margin and round-limit constants ──"
+CONST_DIR="$TMP/const_test"
+mkdir -p "$CONST_DIR"
+CONST_VALUES=$(
+    SKILLS_DIR="$CONST_DIR" \
+    STATE_FILE="$TMP/ct_state.json" \
+    SEED_FILE="$TMP/ct_seed.txt" \
+    NO_PUBLISH=1 \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1
+             printf "%s:%s:%s" "$COMPARE_MARGIN" "$FULL_COMPARE_MARGIN" "$SKILL_ROUND_LIMIT"'
+) || CONST_VALUES=""
+IFS=: read -r _cm _fcm _srl <<< "$CONST_VALUES"
+[ "$_cm" = "0.02" ] \
+    && ok "constants: COMPARE_MARGIN=0.02 (was 0.07)" \
+    || fail "constants: COMPARE_MARGIN='${_cm}', expected 0.02"
+[ "$_fcm" = "0.02" ] \
+    && ok "constants: FULL_COMPARE_MARGIN=0.02 (was 0.10)" \
+    || fail "constants: FULL_COMPARE_MARGIN='${_fcm}', expected 0.02"
+[ "$_srl" = "10" ] \
+    && ok "constants: SKILL_ROUND_LIMIT=10" \
+    || fail "constants: SKILL_ROUND_LIMIT='${_srl}', expected 10"
+
+# ─── Round-limit: select_skill skips stuck skill ─────────────────────────
+echo ""
+echo "── round-limit: select_skill rotation ──"
+ROUNDLIM_DIR="$TMP/roundlim"
+for SK2 in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt; do
+    mkdir -p "${ROUNDLIM_DIR}/${SK2}"
+    echo "0.10" > "${ROUNDLIM_DIR}/${SK2}/gap.txt"
+    echo "0"    > "${ROUNDLIM_DIR}/${SK2}/rounds_no_save.txt"
+done
+# ghost_evasion: highest gap (0.80) but rounds_no_save = limit → skipped
+echo "0.80" > "${ROUNDLIM_DIR}/skill_ghost_evasion/gap.txt"
+echo "10"   > "${ROUNDLIM_DIR}/skill_ghost_evasion/rounds_no_save.txt"
+# pill_search: second-highest (0.50), not stuck → should be selected
+echo "0.50" > "${ROUNDLIM_DIR}/skill_pill_search/gap.txt"
+
+ROUNDLIM_SELECTED=$(
+    SKILLS_DIR="$ROUNDLIM_DIR" \
+    STATE_FILE="$TMP/rl_state.json" \
+    SEED_FILE="$TMP/rl_seed.txt" \
+    SKILL_ROUND_LIMIT=10 \
+    NO_PUBLISH=1 \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1; select_skill'
+) || ROUNDLIM_SELECTED=""
+[ "$ROUNDLIM_SELECTED" = "skill_pill_search" ] \
+    && ok "round-limit: stuck skill_ghost_evasion (rounds_no_save=10) skipped, skill_pill_search selected" \
+    || fail "round-limit: expected skill_pill_search, got '${ROUNDLIM_SELECTED}'"
+
+# When all skills are over the limit, fallback picks highest gap unrestricted.
+for SK2 in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt; do
+    echo "10" > "${ROUNDLIM_DIR}/${SK2}/rounds_no_save.txt"
+done
+echo "0.90" > "${ROUNDLIM_DIR}/skill_movement/gap.txt"
+
+ROUNDLIM_FALLBACK=$(
+    SKILLS_DIR="$ROUNDLIM_DIR" \
+    STATE_FILE="$TMP/rf_state.json" \
+    SEED_FILE="$TMP/rf_seed.txt" \
+    SKILL_ROUND_LIMIT=10 \
+    NO_PUBLISH=1 \
+    bash -c 'source tools/train_skills.sh >/dev/null 2>&1; select_skill'
+) || ROUNDLIM_FALLBACK=""
+[ "$ROUNDLIM_FALLBACK" = "skill_movement" ] \
+    && ok "round-limit: fallback picks highest gap (skill_movement=0.90) when all skills over limit" \
+    || fail "round-limit: expected skill_movement (fallback), got '${ROUNDLIM_FALLBACK}'"
 
 # ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
 echo ""

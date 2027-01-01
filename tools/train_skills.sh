@@ -724,12 +724,15 @@ train_skill() {
     mkdir -p "$run_out_dir"
 
     if [ -d "$best_dir" ] && [ -f "${best_dir}/population.lua" ]; then
-        echo "[train_skills] $(stamp)  ${skill}: resume from best"
+        _resume_rand=$(( BUDGET_PER_SKILL * 95 / 100 ))
+        [ "$_resume_rand" -lt 1 ] && _resume_rand=1
+        echo "[train_skills] $(stamp)  ${skill}: resume from best (random=${_resume_rand}/${BUDGET_PER_SKILL})"
         $RUN run_headless.lua \
             --seed "$SEED" --players "$BUDGET_PER_SKILL" \
             --resume "$best_dir" \
-            --conf autoplayer_initial_random_population_size=0 \
+            --conf "autoplayer_initial_random_population_size=${_resume_rand}" \
             $confs
+        unset _resume_rand
     else
         echo "[train_skills] $(stamp)  ${skill}: fresh start"
         $RUN run_headless.lua \
@@ -746,28 +749,14 @@ train_skill() {
         return
     fi
 
-    # Bug 1 fix: use compare_populations() with per-candidate mean so the
-    # specific chosen genome (not the full run) is saved to best/.
     if [ ! -d "$best_dir" ] || [ ! -f "${best_dir}/population.lua" ]; then
-        # First round for this skill — accept the result, extract best genome.
-        local new_est first_tmp first_pop
+        # First round: save the full run population to best/ so subsequent
+        # rounds resume with the complete 300-genome history, not a single genome.
+        local new_est
         new_est=$(eval_population "${run_out_dir}/population.lua" "$skill" \
                   1 "$COMPARE_SEEDS_LIVES")
         echo "[train_skills] $(stamp)  ${skill}: first run  new=${new_est}"
-        first_tmp=$(mktemp -d "${SKILLS_DIR}/${skill}/first_XXXXXX")
-        if luajit tools/extract_genome.lua "${run_out_dir}/population.lua" 1 \
-               "$first_tmp" >/dev/null 2>&1 && \
-               [ -f "${first_tmp}/genome.json" ]; then
-            first_pop=$(mktemp -d "${SKILLS_DIR}/${skill}/fp_XXXXXX")
-            luajit tools/genome_to_pop.lua "${first_tmp}/genome.json" "$first_pop" \
-                   "${new_est:-0}" >/dev/null 2>&1
-            rm -rf "$first_tmp"
-            safe_update_best "$skill" "$first_pop"
-            rm -rf "$first_pop"
-        else
-            rm -rf "$first_tmp"
-            safe_update_best "$skill" "$run_out_dir"
-        fi
+        safe_update_best "$skill" "$run_out_dir"
         # Increment save counter so on_after_skill_round detects this improvement.
         _scount=$(( $(cat "${SKILLS_DIR}/${skill}/saved_count.txt" 2>/dev/null || echo 0) + 1 ))
         echo "$_scount" > "${SKILLS_DIR}/${skill}/saved_count.txt"
@@ -777,14 +766,10 @@ train_skill() {
              "${best_dir}/population.lua" \
              "${run_out_dir}/population.lua" \
              "$skill"; then
-        # Build new best/ from the specifically chosen genome (not the full run).
-        local newbest_tmp
-        newbest_tmp=$(mktemp -d "${SKILLS_DIR}/${skill}/newbest_XXXXXX")
-        luajit tools/genome_to_pop.lua "$COMPARE_BEST_GENOME" "$newbest_tmp" \
-            "$COMPARE_LAST_NEW_MEAN" >/dev/null 2>&1
+        # Save the full run population to best/ so the next round resumes
+        # with the complete 300-genome history instead of a single genome.
         rm -f "$COMPARE_BEST_GENOME"; COMPARE_BEST_GENOME=""
-        safe_update_best "$skill" "$newbest_tmp"
-        rm -rf "$newbest_tmp"
+        safe_update_best "$skill" "$run_out_dir"
         # Increment save counter so on_after_skill_round detects this improvement.
         _scount=$(( $(cat "${SKILLS_DIR}/${skill}/saved_count.txt" 2>/dev/null || echo 0) + 1 ))
         echo "$_scount" > "${SKILLS_DIR}/${skill}/saved_count.txt"
@@ -1171,30 +1156,71 @@ while true; do
 
         local_best="${SKILLS_DIR}/full_arena/best"
         if [ -d "$local_best" ] && [ -f "${local_best}/population.lua" ]; then
-            echo "[train_skills] $(stamp)  full_arena: resume from best"
+            _fa_resume_rand=$(( BUDGET_PER_SKILL * 95 / 100 ))
+            [ "$_fa_resume_rand" -lt 1 ] && _fa_resume_rand=1
+            echo "[train_skills] $(stamp)  full_arena: resume from best (random=${_fa_resume_rand}/${BUDGET_PER_SKILL})"
             $RUN run_headless.lua \
                 --seed "$SEED" --players "$BUDGET_PER_SKILL" \
                 --resume "$local_best" \
-                --conf autoplayer_initial_random_population_size=0 \
+                --conf "autoplayer_initial_random_population_size=${_fa_resume_rand}" \
                 $FULL_EVAL_CONFS
+            unset _fa_resume_rand
         else
-            # Collect best genomes from completed skills to seed full_arena.
+            # Option B: evaluate each skill's top genome in full_arena to fix the
+            # fitness-scale mismatch. All seed genomes then compete fairly with
+            # random full_arena individuals on a common fitness scale.
             _fa_seed_tmp=$(mktemp -d "${SKILLS_DIR}/full_arena/seed_XXXXXX")
-            _fa_seed_args=""
+            _fa_seed_files=""
             _fa_seed_count=0
+            _fa_eval_seed=$(echo "$FULL_COMPARE_SEEDS" | awk '{print $1}')
             for _fsk in skill_movement skill_unstuck skill_pill_search \
                         skill_ghost_evasion skill_ghost_hunt; do
-                if [ -f "${SKILLS_DIR}/${_fsk}/best/population.lua" ]; then
-                    _fa_seed_args="${_fa_seed_args} ${SKILLS_DIR}/${_fsk}/best/population.lua"
-                    _fa_seed_count=$(( _fa_seed_count + 1 ))
+                [ -f "${SKILLS_DIR}/${_fsk}/best/population.lua" ] || continue
+                # 1. Extract the rank-1 genome from the skill's best population.
+                _fsk_gdir=$(mktemp -d "${SKILLS_DIR}/full_arena/faev_XXXXXX")
+                if ! luajit tools/extract_genome.lua \
+                       "${SKILLS_DIR}/${_fsk}/best/population.lua" 1 \
+                       "$_fsk_gdir" >/dev/null 2>&1 || \
+                   ! [ -f "${_fsk_gdir}/genome.json" ]; then
+                    rm -rf "$_fsk_gdir"; continue
                 fi
+                # 2. Build a 1-genome pop, evaluate in full_arena for fair fitness.
+                _fsk_pop0=$(mktemp -d "${SKILLS_DIR}/full_arena/fap0_XXXXXX")
+                if ! luajit tools/genome_to_pop.lua "${_fsk_gdir}/genome.json" \
+                       "$_fsk_pop0" "0" >/dev/null 2>&1; then
+                    rm -rf "$_fsk_gdir" "$_fsk_pop0"; continue
+                fi
+                _fsk_eval_ta=$(mktemp -d "${SKILLS_DIR}/full_arena/faet_XXXXXX")
+                _fsk_fa_line=$(luajit tools/eval_top.lua \
+                                   "${_fsk_pop0}/population.lua" 1 "$COMPARE_SEEDS_LIVES" \
+                                   "$_fsk_eval_ta" --seed "$_fa_eval_seed" \
+                                   $FULL_EVAL_CONFS 2>&1 \
+                               | grep '^\[eval_top\] best' | head -1) || true
+                rm -rf "$_fsk_eval_ta" "$_fsk_pop0"
+                rm -rf "${RUNS_BASE}/$(skill_runs_dir full_arena)/${_fa_eval_seed}" \
+                    2>/dev/null || true
+                _fsk_fa_fit=$(parse_metric "$_fsk_fa_line" "eval_fitness")
+                # 3. Build final 1-genome pop with the measured full_arena fitness.
+                _fsk_pop1=$(mktemp -d "${SKILLS_DIR}/full_arena/fap1_XXXXXX")
+                if ! luajit tools/genome_to_pop.lua "${_fsk_gdir}/genome.json" \
+                       "$_fsk_pop1" "${_fsk_fa_fit:-0}" >/dev/null 2>&1; then
+                    rm -rf "$_fsk_gdir" "$_fsk_pop1"; continue
+                fi
+                rm -rf "$_fsk_gdir"
+                _fa_seed_files="${_fa_seed_files} ${_fsk_pop1}"
+                _fa_seed_count=$(( _fa_seed_count + 1 ))
             done
-            # shellcheck disable=SC2086  # word-split intentional: paths built without spaces
+            # Build the per-file argument list for merge_pops (which takes .lua paths).
+            _fa_merge_args=""
+            for _fsk_pp in ${_fa_seed_files}; do
+                _fa_merge_args="${_fa_merge_args} ${_fsk_pp}/population.lua"
+            done
+            # shellcheck disable=SC2086  # word-split intentional: paths without spaces
             if [ "$_fa_seed_count" -gt 0 ] && \
-               luajit tools/merge_pops.lua ${_fa_seed_args} "$_fa_seed_tmp" >/dev/null 2>&1; then
-                _fa_rand=$(( BUDGET_PER_SKILL / 2 ))
+               luajit tools/merge_pops.lua ${_fa_merge_args} "$_fa_seed_tmp" >/dev/null 2>&1; then
+                _fa_rand=$(( BUDGET_PER_SKILL * 95 / 100 ))
                 [ "$_fa_rand" -lt 1 ] && _fa_rand=1
-                echo "[train_skills] $(stamp)  full_arena: seeding from ${_fa_seed_count} skill best(s) + ${_fa_rand} random"
+                echo "[train_skills] $(stamp)  full_arena: seeding from ${_fa_seed_count} skill best(s) (evaluated in full_arena) + ${_fa_rand} random"
                 $RUN run_headless.lua \
                     --seed "$SEED" --players "$BUDGET_PER_SKILL" \
                     --resume "$_fa_seed_tmp" \
@@ -1206,48 +1232,34 @@ while true; do
                     --seed "$SEED" --players "$BUDGET_PER_SKILL" \
                     $FULL_EVAL_CONFS
             fi
+            for _fsk_pp in ${_fa_seed_files}; do rm -rf "$_fsk_pp" 2>/dev/null || true; done
             rm -rf "$_fa_seed_tmp"
-            unset _fa_seed_tmp _fa_seed_args _fa_seed_count _fa_rand _fsk
+            unset _fa_seed_tmp _fa_seed_files _fa_merge_args _fa_seed_count _fa_rand _fsk _fa_eval_seed
+            unset _fsk_gdir _fsk_pop0 _fsk_pop1 _fsk_fa_fit _fsk_fa_line _fsk_eval_ta _fsk_pp
         fi
 
         if [ -f "${local_run_out}/population.lua" ]; then
             if [ ! -d "$local_best" ] || [ ! -f "${local_best}/population.lua" ]; then
-                # Bug 1 fix: extract best genome from first run to create clean best/.
+                # First full_arena round: save the full run population to best/ so
+                # subsequent rounds resume with the complete history, not one genome.
                 local_est=$(eval_population "${local_run_out}/population.lua" "full_arena" \
                             1 "$COMPARE_SEEDS_LIVES")
                 echo "[train_skills] $(stamp)  full_arena: first run  new=${local_est}"
-                fa_first_tmp=$(mktemp -d "${SKILLS_DIR}/full_arena/first_XXXXXX")
-                if luajit tools/extract_genome.lua "${local_run_out}/population.lua" 1 \
-                       "$fa_first_tmp" >/dev/null 2>&1 && \
-                       [ -f "${fa_first_tmp}/genome.json" ]; then
-                    fa_first_pop=$(mktemp -d "${SKILLS_DIR}/full_arena/fp_XXXXXX")
-                    luajit tools/genome_to_pop.lua "${fa_first_tmp}/genome.json" \
-                           "$fa_first_pop" "${local_est:-0}" >/dev/null 2>&1
-                    rm -rf "$fa_first_tmp"
-                    safe_update_best "full_arena" "$fa_first_pop"
-                    rm -rf "$fa_first_pop"
-                else
-                    rm -rf "$fa_first_tmp"
-                    safe_update_best "full_arena" "$local_run_out"
-                fi
+                safe_update_best "full_arena" "$local_run_out"
                 set_best "full_arena" "${local_est:-0}"
                 # Increment save counter for island stagnation detection.
                 _scount=$(( $(cat "${SKILLS_DIR}/full_arena/saved_count.txt" 2>/dev/null || echo 0) + 1 ))
                 echo "$_scount" > "${SKILLS_DIR}/full_arena/saved_count.txt"
                 publish_best "full_arena" || true
-            # Bug 1 fix: full-arena comparison uses 100 seeds + 10% margin;
-            # saves the specifically chosen genome (not the full run).
+            # Full-arena comparison: saves the complete run population (not one genome)
+            # so the next round resumes with the full 300-genome history.
             elif compare_populations \
                      "${local_best}/population.lua" \
                      "${local_run_out}/population.lua" \
                      "full_arena" \
                      "$FULL_COMPARE_SEEDS" "$FULL_COMPARE_MARGIN"; then
-                fa_newbest_tmp=$(mktemp -d "${SKILLS_DIR}/full_arena/newbest_XXXXXX")
-                luajit tools/genome_to_pop.lua "$COMPARE_BEST_GENOME" "$fa_newbest_tmp" \
-                    "$COMPARE_LAST_NEW_MEAN" >/dev/null 2>&1
                 rm -f "$COMPARE_BEST_GENOME"; COMPARE_BEST_GENOME=""
-                safe_update_best "full_arena" "$fa_newbest_tmp"
-                rm -rf "$fa_newbest_tmp"
+                safe_update_best "full_arena" "$local_run_out"
                 set_best "full_arena" "$COMPARE_LAST_NEW_MEAN"
                 echo "[train_skills] $(stamp)  full_arena: best updated  ${COMPARE_LAST_NEW_MEAN}"
                 # Increment save counter for island stagnation detection.

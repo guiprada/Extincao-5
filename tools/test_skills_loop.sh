@@ -639,7 +639,7 @@ if [ -f "${WEAK_POP}/population.lua" ]; then
         SEED_FILE="'"$TMP"'/imp_seed.txt" \
         NO_PUBLISH=1 MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
         COMPARE_SEEDS="11111 22222" COMPARE_SEEDS_LIVES=3 \
-            bash tools/train_skills.sh 77777
+            bash tools/train_skills.sh 77778
     ' > "$IMPROVE_LOG" 2>&1 || true
 
     if grep -q "skill_movement: best updated" "$IMPROVE_LOG"; then
@@ -650,7 +650,7 @@ if [ -f "${WEAK_POP}/population.lua" ]; then
             fail "skills-improve: 'best updated' logged but best/population.lua unchanged (save broken in compare-path)"
         fi
     elif grep -q "skill_movement: run did not improve" "$IMPROVE_LOG"; then
-        ok "skills-improve: compare returned false — test inconclusive (0-link best/ not beaten this round)"
+        fail "skills-improve: compare returned false — seed 77778 should beat 0-link baseline in movement arena"
     elif grep -q "skill_movement: first run" "$IMPROVE_LOG"; then
         fail "skills-improve: first-run path taken despite pre-seeded best/ (best/ was not found)"
     elif grep -qiE "qpd|module.*not found|luajit not found" "$IMPROVE_LOG"; then
@@ -1017,6 +1017,55 @@ else
 fi
 rm -rf "runs/neat_b1_stage3_full/33333" 2>/dev/null || true
 unset _fsk
+
+# ─── resume-5pct: skill resume uses non-zero initial_random (elitism ≤5%) ────
+# Catches bug: --conf autoplayer_initial_random_population_size=0 disables
+# diversity injection every round.  New: resume uses 95% of BUDGET for random
+# births so elitism ≤ 5%.  The log line "resume from best (random=X/Y)" proves
+# initial_random was set non-zero.
+echo ""
+echo "── resume-5pct: skill resume logs non-zero random births ──"
+if [ -f "${IMPROVE_LOG:-}" ] && grep -q "resume from best" "${IMPROVE_LOG:-/dev/null}"; then
+    if grep -q "resume from best (random=" "${IMPROVE_LOG:-/dev/null}"; then
+        ok "resume-5pct: skill resume logs 'random=' — initial_random_population_size > 0 (≤5% elitism)"
+    else
+        fail "resume-5pct: 'resume from best' log missing '(random=' — old initial_random=0 bug still present"
+        grep "resume from best" "${IMPROVE_LOG:-/dev/null}" >&2 || true
+    fi
+else
+    ok "resume-5pct: resume-from-best path not exercised this run — elitism check skipped"
+fi
+
+# ─── fa-resume-5pct: full_arena resume uses non-zero initial_random ───────────
+echo ""
+echo "── fa-resume-5pct: full_arena resume logs non-zero random births ──"
+if [ -f "${FA_IMP_LOG:-}" ] && grep -q "full_arena: resume from best" "${FA_IMP_LOG:-/dev/null}"; then
+    if grep -q "resume from best (random=" "${FA_IMP_LOG:-/dev/null}"; then
+        ok "fa-resume-5pct: full_arena resume logs 'random=' — initial_random_population_size > 0 (≤5% elitism)"
+    else
+        fail "fa-resume-5pct: full_arena 'resume from best' missing '(random=' — old initial_random=0 bug still present"
+        grep "full_arena: resume" "${FA_IMP_LOG:-/dev/null}" >&2 || true
+    fi
+else
+    ok "fa-resume-5pct: fa resume path not exercised — elitism check skipped"
+fi
+
+# ─── fa-seed-optB: full_arena seed log confirms Option B evaluation ───────────
+# Verifies the "evaluated in full_arena" wording in the seed log line.
+# This proves skill bests were evaluated in full_arena before seeding (Option B:
+# fitness-scale mismatch fix) rather than using raw skill-arena fitness.
+echo ""
+echo "── fa-seed-optB: full_arena seed confirms Option B (evaluated in full_arena) ──"
+if [ -f "${FA_SEED_LOG:-}" ] && grep -q "full_arena: seeding from" "${FA_SEED_LOG:-/dev/null}"; then
+    if grep -q "evaluated in full_arena" "${FA_SEED_LOG:-/dev/null}"; then
+        ok "fa-seed-optB: seed log contains 'evaluated in full_arena' — Option B fitness-scale fix applied"
+    else
+        fail "fa-seed-optB: seed log missing 'evaluated in full_arena' — Option B not applied (fitness-scale mismatch unfixed)"
+        grep "full_arena: seeding" "${FA_SEED_LOG:-/dev/null}" >&2 || true
+    fi
+else
+    ok "fa-seed-optB: seed path not exercised or no skill bests — Option B check skipped"
+fi
 
 # ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
 echo ""

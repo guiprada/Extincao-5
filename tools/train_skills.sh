@@ -1178,10 +1178,36 @@ while true; do
                 --conf autoplayer_initial_random_population_size=0 \
                 $FULL_EVAL_CONFS
         else
-            echo "[train_skills] $(stamp)  full_arena: fresh start"
-            $RUN run_headless.lua \
-                --seed "$SEED" --players "$BUDGET_PER_SKILL" \
-                $FULL_EVAL_CONFS
+            # Collect best genomes from completed skills to seed full_arena.
+            _fa_seed_tmp=$(mktemp -d "${SKILLS_DIR}/full_arena/seed_XXXXXX")
+            _fa_seed_args=""
+            _fa_seed_count=0
+            for _fsk in skill_movement skill_unstuck skill_pill_search \
+                        skill_ghost_evasion skill_ghost_hunt; do
+                if [ -f "${SKILLS_DIR}/${_fsk}/best/population.lua" ]; then
+                    _fa_seed_args="${_fa_seed_args} ${SKILLS_DIR}/${_fsk}/best/population.lua"
+                    _fa_seed_count=$(( _fa_seed_count + 1 ))
+                fi
+            done
+            # shellcheck disable=SC2086  # word-split intentional: paths built without spaces
+            if [ "$_fa_seed_count" -gt 0 ] && \
+               luajit tools/merge_pops.lua ${_fa_seed_args} "$_fa_seed_tmp" >/dev/null 2>&1; then
+                _fa_rand=$(( BUDGET_PER_SKILL / 2 ))
+                [ "$_fa_rand" -lt 1 ] && _fa_rand=1
+                echo "[train_skills] $(stamp)  full_arena: seeding from ${_fa_seed_count} skill best(s) + ${_fa_rand} random"
+                $RUN run_headless.lua \
+                    --seed "$SEED" --players "$BUDGET_PER_SKILL" \
+                    --resume "$_fa_seed_tmp" \
+                    --conf "autoplayer_initial_random_population_size=${_fa_rand}" \
+                    $FULL_EVAL_CONFS
+            else
+                echo "[train_skills] $(stamp)  full_arena: fresh start (no skill bests)"
+                $RUN run_headless.lua \
+                    --seed "$SEED" --players "$BUDGET_PER_SKILL" \
+                    $FULL_EVAL_CONFS
+            fi
+            rm -rf "$_fa_seed_tmp"
+            unset _fa_seed_tmp _fa_seed_args _fa_seed_count _fa_rand _fsk
         fi
 
         if [ -f "${local_run_out}/population.lua" ]; then

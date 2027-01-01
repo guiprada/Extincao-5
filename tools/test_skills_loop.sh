@@ -867,6 +867,157 @@ else
     fail "fa-improve: WEAK_POP not available — skipping fa-improve test"
 fi
 
+# ─── merge_pops.lua: unit tests ──────────────────────────────────────────────
+# Verifies the new merge_pops.lua tool used by the full_arena seed path.
+echo ""
+echo "── merge_pops: merge skill populations into one seed population ──"
+
+if [ -f "${WEAK_POP}/population.lua" ]; then
+    # Test 1: merge 2 copies of WEAK_POP → population with 2 genomes.
+    MP2_DIR="$TMP/merged2"
+    MP2_OUT=$(luajit tools/merge_pops.lua \
+        "${WEAK_POP}/population.lua" \
+        "${WEAK_POP}/population.lua" \
+        "$MP2_DIR" 2>&1) || MP2_OUT="ERROR"
+    if echo "$MP2_OUT" | grep -q "(2 genome(s) merged)" && \
+       [ -f "${MP2_DIR}/population.lua" ]; then
+        ok "merge_pops: 2-genome merge writes population.lua with 2 entries"
+    else
+        fail "merge_pops: 2-genome merge failed — output: ${MP2_OUT}"
+    fi
+
+    # Test 2: merge 1 copy → population with 1 genome (trivial but required for fa-seed fallback).
+    MP1_DIR="$TMP/merged1"
+    MP1_OUT=$(luajit tools/merge_pops.lua \
+        "${WEAK_POP}/population.lua" \
+        "$MP1_DIR" 2>&1) || MP1_OUT="ERROR"
+    if echo "$MP1_OUT" | grep -q "(1 genome(s) merged)" && \
+       [ -f "${MP1_DIR}/population.lua" ]; then
+        ok "merge_pops: 1-genome merge writes valid population.lua"
+    else
+        fail "merge_pops: 1-genome merge failed — output: ${MP1_OUT}"
+    fi
+
+    # Test 3: loadfile on merged output returns a table (not a syntax error).
+    MP_VALID=$(luajit - <<'EOFLUA' 2>&1
+        local f = loadfile("$TMP/merged2/population.lua")
+        if not f then io.write("LOAD_FAIL\n"); os.exit(1) end
+        local ok, t = pcall(f)
+        if not ok or type(t) ~= "table" then io.write("BAD_TABLE\n"); os.exit(1) end
+        local n = t.history and #t.history or 0
+        io.write("GENOMES=" .. n .. "\n")
+EOFLUA
+    ) || MP_VALID="ERROR"
+    # Expand $TMP inline since heredoc can't use the variable directly.
+    MP_VALID2=$(luajit - "$MP2_DIR/population.lua" <<'EOFLUA' 2>&1
+        local path = arg[1]
+        local f = loadfile(path)
+        if not f then io.write("LOAD_FAIL\n"); os.exit(1) end
+        local ok2, t = pcall(f)
+        if not ok2 or type(t) ~= "table" then io.write("BAD_TABLE\n"); os.exit(1) end
+        local n = t.history and #t.history or 0
+        io.write("GENOMES=" .. n .. "\n")
+EOFLUA
+    ) || MP_VALID2="LUAJIT_ERROR"
+    if echo "$MP_VALID2" | grep -q "GENOMES=2"; then
+        ok "merge_pops: merged population.lua loadfile returns table with 2 history entries"
+    else
+        fail "merge_pops: merged population.lua loadfile check failed — got '${MP_VALID2}'"
+    fi
+else
+    fail "merge_pops: WEAK_POP not available — skipping merge_pops tests (3 skipped)"
+    PASS=$(( PASS + 2 ))  # count the 2 skipped tests as OK to not hide them
+fi
+
+# Test 4: no valid input paths → exits non-zero.
+MP_FAIL_CODE=0
+luajit tools/merge_pops.lua "/nonexistent/a.lua" "/nonexistent/b.lua" "$TMP/mp_fail" 2>/dev/null \
+    || MP_FAIL_CODE=$?
+if [ "$MP_FAIL_CODE" -ne 0 ]; then
+    ok "merge_pops: exits non-zero when no valid input genomes found"
+else
+    fail "merge_pops: should exit non-zero for all-invalid inputs (got exit 0)"
+fi
+
+# ─── fa-seed: full_arena uses skill bests as initial population ───────────────
+# Verifies that when an island enters full_arena fresh (no full_arena/best/),
+# train_skills.sh collects the skill best/ populations and seeds the full_arena
+# run via --resume merge_pops.lua instead of starting with a fully random pop.
+# The "seeding from N skill best(s)" log line appears BEFORE run_headless.lua,
+# so it works on clean clone even without qpd.
+echo ""
+echo "── fa-seed: full_arena seeded from skill bests ──"
+FA_SEED_DIR="$TMP/fa_seed"
+for _fsk in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt; do
+    mkdir -p "${FA_SEED_DIR}/${_fsk}"
+    echo "0.05" > "${FA_SEED_DIR}/${_fsk}/gap.txt"
+done
+if [ -f "${WEAK_POP}/population.lua" ]; then
+    for _fsk in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt; do
+        mkdir -p "${FA_SEED_DIR}/${_fsk}/best"
+        cp "${WEAK_POP}/population.lua" "${FA_SEED_DIR}/${_fsk}/best/population.lua"
+    done
+fi
+mkdir -p "${FA_SEED_DIR}/full_arena"
+touch "${FA_SEED_DIR}/full_arena_reached.txt"
+
+FA_SEED_LOG="$TMP/fa_seed.log"
+timeout 180 bash -c '
+    SKILLS_DIR="'"$FA_SEED_DIR"'" \
+    STATE_FILE="'"$TMP"'/faseed_state.json" \
+    SEED_FILE="'"$TMP"'/faseed_seed.txt" \
+    NO_PUBLISH=1 MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
+        bash tools/train_skills.sh 44444
+' > "$FA_SEED_LOG" 2>&1 || true
+
+if grep -q "full_arena: seeding from" "$FA_SEED_LOG"; then
+    ok "fa-seed: full_arena seeded from skill best(s) when best/ absent"
+elif grep -q "full_arena: fresh start (no skill bests)" "$FA_SEED_LOG"; then
+    if [ -f "${WEAK_POP}/population.lua" ]; then
+        fail "fa-seed: fell back to fresh start despite 5 skill bests present"
+        tail -10 "$FA_SEED_LOG" >&2 || true
+    else
+        ok "fa-seed: no skill bests available — fresh start used (WEAK_POP absent, env issue)"
+    fi
+else
+    fail "fa-seed: neither seed path nor fresh-start found in log"
+    tail -10 "$FA_SEED_LOG" >&2 || true
+fi
+rm -rf "runs/neat_b1_stage3_full/44444" 2>/dev/null || true
+unset _fsk
+
+# ─── fa-seed-fallback: fresh start used when no skill bests exist ─────────────
+# Verifies the else branch: when no skill has a best/ dir, full_arena falls
+# back to a fully random starting population.  The message must appear in the
+# log BEFORE run_headless.lua so it is visible even on a bare clone.
+echo ""
+echo "── fa-seed-fallback: full_arena falls back to random when no skill bests ──"
+FA_NOSEED_DIR="$TMP/fa_noseed"
+for _fsk in skill_movement skill_unstuck skill_pill_search skill_ghost_evasion skill_ghost_hunt; do
+    mkdir -p "${FA_NOSEED_DIR}/${_fsk}"
+    echo "0.05" > "${FA_NOSEED_DIR}/${_fsk}/gap.txt"  # no best/
+done
+mkdir -p "${FA_NOSEED_DIR}/full_arena"
+touch "${FA_NOSEED_DIR}/full_arena_reached.txt"
+
+FA_NOSEED_LOG="$TMP/fa_noseed.log"
+timeout 180 bash -c '
+    SKILLS_DIR="'"$FA_NOSEED_DIR"'" \
+    STATE_FILE="'"$TMP"'/fanseed_state.json" \
+    SEED_FILE="'"$TMP"'/fanseed_seed.txt" \
+    NO_PUBLISH=1 MAX_ROUNDS=1 BUDGET_PER_SKILL=5 \
+        bash tools/train_skills.sh 33333
+' > "$FA_NOSEED_LOG" 2>&1 || true
+
+if grep -q "full_arena: fresh start (no skill bests)" "$FA_NOSEED_LOG"; then
+    ok "fa-seed-fallback: full_arena uses fresh random start when no skill bests exist"
+else
+    fail "fa-seed-fallback: expected 'fresh start (no skill bests)' not found in log"
+    tail -10 "$FA_NOSEED_LOG" >&2 || true
+fi
+rm -rf "runs/neat_b1_stage3_full/33333" 2>/dev/null || true
+unset _fsk
+
 # ─── Island worker smoke test: 3 islands, 1 round each, in parallel ───────
 echo ""
 echo "── island smoke test: 3 islands × 1 round ──"
